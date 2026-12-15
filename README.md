@@ -59,7 +59,7 @@ and the layout rearranges for landscape and portrait screens.
 
 ### Screenshots
 
-Final captures are stored in [`screenshots/`](screenshots):
+Final captures are stored in [`docs/captures/`](docs/captures) and mirrored to the local `screenshots/` output folder:
 
 | File | Scene |
 | --- | --- |

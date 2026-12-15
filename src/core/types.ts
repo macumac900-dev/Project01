@@ -1,5 +1,6 @@
 export type Team = 'blue' | 'red';
 export type UnitKind = 'militia' | 'spear' | 'knight';
+export type FormationStyle = 'line' | 'shield' | 'loose';
 
 export interface Vec {
   x: number;

@@ -1,11 +1,44 @@
+import type { FormationStyle } from './types';
 import type { World } from './terrain';
 import type { Vec } from './types';
-
-export type FormationMode = 'line' | 'shield' | 'loose';
 
 export interface FormationPlan {
   slots: Vec[];
   dir: Vec;
+}
+
+interface FormationLayout {
+  cols: number;
+  lateral: number;
+  depth: number;
+  /** Shift every other rank sideways so a tight wall interlocks. */
+  stagger: number;
+}
+
+/** Distinct, readable formations rather than one spacing for every order. */
+function layoutFor(style: FormationStyle, count: number): FormationLayout {
+  if (style === 'shield') {
+    return {
+      cols: Math.max(1, Math.min(10, Math.ceil(count / 2))),
+      lateral: 19,
+      depth: 21,
+      stagger: 8,
+    };
+  }
+  if (style === 'loose') {
+    return {
+      cols: Math.max(1, Math.min(10, Math.ceil(Math.sqrt(Math.max(1, count))))),
+      lateral: 42,
+      depth: 43,
+      stagger: 18,
+    };
+  }
+  return {
+    cols: Math.max(1, Math.min(10, Math.ceil(count / 3))),
+    lateral: 28,
+    depth: 29,
+    stagger: 0,
+  };
 }
 
 /** Build a block formation facing a direction, with the click point at its centre. */
@@ -14,7 +47,7 @@ export function planFormation(
   point: Vec,
   groupCenter: Vec,
   world: World,
-  mode: FormationMode = 'line',
+  style: FormationStyle = 'line',
 ): FormationPlan {
   let dir: Vec = { x: point.x - groupCenter.x, y: point.y - groupCenter.y };
   const len = Math.hypot(dir.x, dir.y);
@@ -22,31 +55,18 @@ export function planFormation(
   else dir = { x: dir.x / len, y: dir.y / len };
   const perp = { x: -dir.y, y: dir.x };
 
-  let cols: number;
-  let spacingX: number;
-  let spacingY: number;
-  if (mode === 'shield') {
-    cols = Math.ceil(Math.sqrt(Math.max(1, count)));
-    spacingX = 23;
-    spacingY = 21;
-  } else if (mode === 'loose') {
-    cols = Math.ceil(Math.sqrt(Math.max(1, count) * 1.5));
-    spacingX = 38;
-    spacingY = 35;
-  } else {
-    cols = Math.ceil(Math.sqrt(Math.max(1, count) * 3.2));
-    spacingX = 26;
-    spacingY = 27;
-  }
-  cols = Math.max(1, Math.min(8, cols));
-  if (count <= 3) cols = count;
+  const layout = layoutFor(style, count);
+  const cols = Math.min(layout.cols, Math.max(1, count));
   const rows = Math.ceil(count / cols);
+  const spacingX = layout.lateral;
+  const spacingY = layout.depth;
 
   const slots: Vec[] = [];
   for (let r = 0; r < rows && slots.length < count; r++) {
     const rowCount = Math.min(cols, count - r * cols);
+    const stagger = r % 2 === 1 ? layout.stagger : 0;
     for (let c = 0; c < rowCount; c++) {
-      const lateral = (c - (rowCount - 1) / 2) * spacingX;
+      const lateral = (c - (rowCount - 1) / 2) * spacingX + stagger;
       const depth = (r - (rows - 1) / 2) * spacingY;
       slots.push({
         x: point.x + perp.x * lateral + dir.x * depth,

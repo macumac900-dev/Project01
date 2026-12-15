@@ -1,30 +1,32 @@
 import type { Game } from './game';
-import { haptic } from './haptics';
+import { haptic, isCoarsePointer } from './feedback';
 import type { Unit } from './units';
 
+type PointerKind = 'mouse' | 'touch' | 'pen';
 type TouchMode = 'idle' | 'pending' | 'pan' | 'box' | 'pinch' | 'menu';
 
 interface TouchPoint {
   x: number;
   y: number;
+  lastX: number;
+  lastY: number;
   startX: number;
   startY: number;
-  time: number;
 }
 
-interface PanSample {
-  t: number;
-  x: number;
-  y: number;
-}
+const TAP_SLOP = 9;
+const LONG_PRESS_MS = 460;
+const DOUBLE_TAP_MS = 330;
+const DOUBLE_TAP_DIST = 36;
 
 export class Input {
   keys = new Set<string>();
   pointer = { x: 0, y: 0 };
   pointerInside = false;
+  pointerType: PointerKind = 'mouse';
+  isTouchDevice = isCoarsePointer();
   dragging = false;
   panning = false;
-  lastPointerType: 'mouse' | 'touch' = 'mouse';
 
   private game: Game;
   private canvas: HTMLCanvasElement;
@@ -34,14 +36,20 @@ export class Input {
 
   private touches = new Map<number, TouchPoint>();
   private touchMode: TouchMode = 'idle';
-  private touchStart = { x: 0, y: 0, time: 0 };
-  private touchLast = { x: 0, y: 0 };
-  private panSamples: PanSample[] = [];
+  private touchMoved = false;
   private longPressTimer: number | null = null;
-  private pressUnit: Unit | null = null;
-  private pinch: { ids: [number, number]; startDist: number } | null = null;
-  private lastTap = { time: 0, x: 0, y: 0, unitId: -1, selection: [] as Unit[] };
-  private lastGroundTap = { time: 0, x: 0, y: 0 };
+  private longPressId: number | null = null;
+  private suppressTap = false;
+
+  private pinchStartDist = 1;
+  private pinchStartZoom = 1;
+  private pinchLastMid = { x: 0, y: 0 };
+
+  private panVX = 0;
+  private panVY = 0;
+  private panSampleTime = 0;
+
+  private lastTap = { time: 0, x: 0, y: 0, selected: false };
 
   constructor(canvas: HTMLCanvasElement, game: Game) {
     this.canvas = canvas;
@@ -51,10 +59,11 @@ export class Input {
 
   clearKeys(): void {
     this.keys.clear();
+    this.cancelLongPress();
   }
 
   setCursor(hovered: Unit | null, selected: boolean): void {
-    if (this.dragging || this.panning) return;
+    if (this.pointerType !== 'mouse' || this.dragging || this.panning) return;
     if (hovered) {
       this.canvas.style.cursor = hovered.team === 'red' ? 'crosshair' : selected ? 'default' : 'pointer';
     } else {
@@ -75,56 +84,34 @@ export class Input {
     canvas.addEventListener('pointerdown', (ev) => {
       const p = this.local(ev);
       this.pointer = p;
+      this.pointerInside = true;
+      this.pointerType = ev.pointerType === 'touch' ? 'touch' : ev.pointerType === 'pen' ? 'pen' : 'mouse';
       this.game.audio.unlock();
-      const isTouch = ev.pointerType === 'touch';
-      this.lastPointerType = isTouch ? 'touch' : 'mouse';
-      this.game.ui.hideQuickMenu();
 
-      if (isTouch) {
-        this.touchDown(ev, p);
+      if (this.game.ui.isQuickMenuOpen()) {
+        ev.preventDefault();
+        this.game.closeQuickMenu();
         return;
       }
 
-      this.pointerInside = true;
-      if (ev.button === 0) {
-        if (this.game.state !== 'playing') return;
-        ev.preventDefault();
-        this.activePointer = ev.pointerId;
-        canvas.setPointerCapture(ev.pointerId);
-        this.dragging = true;
-        this.dragStart = p;
-        this.game.setSelectionBox({ ax: p.x, ay: p.y, bx: p.x, by: p.y, active: true });
-        canvas.style.cursor = 'crosshair';
-      } else if (ev.button === 1) {
-        ev.preventDefault();
-        this.activePointer = ev.pointerId;
-        canvas.setPointerCapture(ev.pointerId);
-        this.panning = true;
-        this.panLast = p;
-        canvas.style.cursor = 'grabbing';
-      } else if (ev.button === 2) {
-        ev.preventDefault();
-        if (this.game.state !== 'playing') return;
-        this.game.commandAt(p.x, p.y);
-        this.game.updatePointer(p.x, p.y);
-        haptic(10);
+      if (this.pointerType === 'touch') {
+        this.onTouchDown(ev, p);
+      } else {
+        this.onMouseDown(ev, p);
       }
     });
 
     canvas.addEventListener('pointermove', (ev) => {
-      if (this.touches.has(ev.pointerId) || (ev.pointerType === 'touch' && this.touchMode !== 'idle')) {
-        this.touchMove(ev);
-        return;
-      }
-      if (ev.pointerType === 'touch') {
-        // A stray touch move should never drive the desktop hover cursor.
-        return;
-      }
       const p = this.local(ev);
       this.pointer = p;
       this.pointerInside = true;
-      this.lastPointerType = 'mouse';
 
+      if (ev.pointerType === 'touch') {
+        this.onTouchMove(ev, p);
+        return;
+      }
+
+      this.pointerType = ev.pointerType === 'pen' ? 'pen' : 'mouse';
       if (this.dragging) {
         this.game.setSelectionBox({ ax: this.dragStart.x, ay: this.dragStart.y, bx: p.x, by: p.y, active: true });
       }
@@ -136,13 +123,12 @@ export class Input {
       this.game.updatePointer(p.x, p.y);
     });
 
-    canvas.addEventListener('pointerup', (ev) => {
-      if (this.touches.has(ev.pointerId)) {
-        this.touchUp(ev);
+    const finishPointer = (ev: PointerEvent) => {
+      const p = this.local(ev);
+      if (ev.pointerType === 'touch' || this.touches.has(ev.pointerId)) {
+        this.onTouchUp(ev, p);
         return;
       }
-      if (ev.pointerType === 'touch') return;
-      const p = this.local(ev);
       if (this.dragging) {
         this.dragging = false;
         const dist = Math.hypot(p.x - this.dragStart.x, p.y - this.dragStart.y);
@@ -166,11 +152,12 @@ export class Input {
       }
       this.game.updatePointer(p.x, p.y);
       this.canvas.style.cursor = 'default';
-    });
+    };
 
+    canvas.addEventListener('pointerup', finishPointer);
     canvas.addEventListener('pointercancel', (ev) => {
-      if (this.touches.has(ev.pointerId)) {
-        this.cancelTouch();
+      if (ev.pointerType === 'touch') {
+        this.cancelTouch(ev.pointerId);
         return;
       }
       this.dragging = false;
@@ -180,12 +167,11 @@ export class Input {
       this.canvas.style.cursor = 'default';
     });
 
-    canvas.addEventListener('pointerenter', (ev) => {
-      if (ev.pointerType === 'touch') return;
+    canvas.addEventListener('pointerenter', () => {
       this.pointerInside = true;
     });
-    canvas.addEventListener('pointerleave', (ev) => {
-      if (ev.pointerType === 'touch') return;
+    canvas.addEventListener('pointerleave', () => {
+      if (this.pointerType === 'touch') return;
       this.pointerInside = false;
       this.game.hovered = null;
       this.game.hoverWorld = null;
@@ -195,7 +181,6 @@ export class Input {
       'wheel',
       (ev) => {
         ev.preventDefault();
-        this.game.ui.hideQuickMenu();
         const p = this.local(ev);
         this.game.zoomAt(p.x, p.y, ev.deltaY);
       },
@@ -209,15 +194,18 @@ export class Input {
       if (ev.code === 'Space' || ev.code.startsWith('Arrow')) ev.preventDefault();
 
       if (!ev.repeat) {
-        if (ev.code === 'Space') {
+        if (ev.code === 'Escape') {
+          if (this.game.ui.isQuickMenuOpen()) {
+            this.game.closeQuickMenu();
+            return;
+          }
+          this.game.clearSelection();
+        } else if (ev.code === 'Space') {
           this.game.centerOnArmy();
         } else if (ev.code === 'KeyF') {
           this.game.selectAllArmy();
         } else if (ev.code === 'KeyH') {
           this.game.toggleHold();
-        } else if (ev.code === 'Escape') {
-          this.game.clearSelection();
-          this.game.ui.hideQuickMenu();
         } else if (ev.code === 'KeyR' && this.game.state !== 'playing') {
           this.game.restart();
         } else if (ev.code === 'Equal' || ev.code === 'NumpadAdd') {
@@ -245,103 +233,124 @@ export class Input {
       this.keys.clear();
       this.dragging = false;
       this.panning = false;
-      this.cancelLongPress();
-      this.pressUnit = null;
-      this.touches.clear();
-      this.touchMode = 'idle';
-      this.pinch = null;
-      this.game.camera.endPinch();
+      this.clearTouches();
       this.game.setSelectionBox(null);
     });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Mouse / pen                                                        */
+  /* ------------------------------------------------------------------ */
+
+  private onMouseDown(ev: PointerEvent, p: { x: number; y: number }): void {
+    if (ev.button === 0) {
+      if (this.game.state !== 'playing') return;
+      ev.preventDefault();
+      this.activePointer = ev.pointerId;
+      this.canvas.setPointerCapture(ev.pointerId);
+      this.dragging = true;
+      this.dragStart = p;
+      this.game.setSelectionBox({ ax: p.x, ay: p.y, bx: p.x, by: p.y, active: true });
+      this.canvas.style.cursor = 'crosshair';
+    } else if (ev.button === 1) {
+      ev.preventDefault();
+      this.activePointer = ev.pointerId;
+      this.canvas.setPointerCapture(ev.pointerId);
+      this.panning = true;
+      this.panLast = p;
+      this.canvas.style.cursor = 'grabbing';
+    } else if (ev.button === 2) {
+      ev.preventDefault();
+      if (this.game.state !== 'playing') return;
+      this.game.commandAt(p.x, p.y);
+      this.game.updatePointer(p.x, p.y);
+    }
   }
 
   /* ------------------------------------------------------------------ */
   /* Touch gestures                                                     */
   /* ------------------------------------------------------------------ */
 
-  private touchDown(ev: PointerEvent, p: { x: number; y: number }): void {
+  private onTouchDown(ev: PointerEvent, p: { x: number; y: number }): void {
+    if (this.game.state !== 'playing') return;
     ev.preventDefault();
-    this.pointerInside = false;
-    this.game.camera.stopMotion();
-    this.game.hovered = null;
-    this.game.hoverWorld = null;
+    // Touching the field outside an open action menu dismisses it.
+    if (this.game.ui.isQuickMenuOpen()) this.game.closeQuickMenu();
+    this.canvas.setPointerCapture(ev.pointerId);
 
-    this.touches.set(ev.pointerId, { x: p.x, y: p.y, startX: p.x, startY: p.y, time: performance.now() });
-    try {
-      this.canvas.setPointerCapture(ev.pointerId);
-    } catch {
-      /* ignore */
+    const point: TouchPoint = { x: p.x, y: p.y, lastX: p.x, lastY: p.y, startX: p.x, startY: p.y };
+    this.touches.set(ev.pointerId, point);
+
+    if (this.touches.size >= 2) {
+      this.beginPinch();
+      return;
     }
 
-    if (this.touches.size === 1) {
-      if (this.game.state !== 'playing') return;
-      this.touchMode = 'pending';
-      this.touchStart = { x: p.x, y: p.y, time: performance.now() };
-      this.touchLast = { x: p.x, y: p.y };
-      this.panSamples = [{ t: performance.now(), x: p.x, y: p.y }];
-      // Remember what was under the finger at press time: a unit may keep
-      // moving during the hold, and the menu should still open on it.
-      this.pressUnit = this.game.pickUnit(this.game.camera.screenToWorld(p.x, p.y));
-      this.scheduleLongPress();
-    } else if (this.touches.size === 2) {
+    this.touchMode = 'pending';
+    this.touchMoved = false;
+    this.suppressTap = false;
+    this.panVX = 0;
+    this.panVY = 0;
+    this.panSampleTime = performance.now();
+
+    const world = this.game.camera.screenToWorld(p.x, p.y);
+    if (this.game.pickUnit(world, undefined, 10)) {
       this.cancelLongPress();
-      this.pressUnit = null;
-      this.game.setSelectionBox(null);
-      this.dragging = false;
-      this.panning = false;
-      const points = [...this.touches.entries()];
-      const a = points[0];
-      const b = points[1];
-      const dist = Math.max(24, Math.hypot(b[1].x - a[1].x, b[1].y - a[1].y));
-      this.pinch = { ids: [a[0], b[0]], startDist: dist };
-      this.touchMode = 'pinch';
-      this.game.camera.beginPinch((a[1].x + b[1].x) / 2, (a[1].y + b[1].y) / 2);
+      this.longPressId = ev.pointerId;
+      this.longPressTimer = window.setTimeout(() => this.fireLongPress(ev.pointerId), LONG_PRESS_MS);
     }
   }
 
-  private touchMove(ev: PointerEvent): void {
-    const t = this.touches.get(ev.pointerId);
-    if (!t) return;
-    ev.preventDefault();
-    const p = this.local(ev);
-    t.x = p.x;
-    t.y = p.y;
+  private onTouchMove(ev: PointerEvent, p: { x: number; y: number }): void {
+    const point = this.touches.get(ev.pointerId);
+    if (!point) return;
+    point.x = p.x;
+    point.y = p.y;
+
+    if (this.touchMode === 'menu' || this.touchMode === 'idle') {
+      point.lastX = p.x;
+      point.lastY = p.y;
+      return;
+    }
 
     if (this.touchMode === 'pinch') {
       this.updatePinch();
+      point.lastX = p.x;
+      point.lastY = p.y;
       return;
     }
-    if (this.touchMode === 'menu') return;
 
-    const dist = Math.hypot(p.x - this.touchStart.x, p.y - this.touchStart.y);
-    const threshold = this.game.boxSelect ? 8 : 12;
+    const dx = p.x - point.lastX;
+    const dy = p.y - point.lastY;
+    point.lastX = p.x;
+    point.lastY = p.y;
 
     if (this.touchMode === 'pending') {
-      if (dist < threshold) return;
+      const travelled = Math.hypot(p.x - point.startX, p.y - point.startY);
+      if (travelled <= TAP_SLOP) return;
       this.cancelLongPress();
-      if (this.game.boxSelect) {
+      this.touchMoved = true;
+      if (this.game.boxSelectMode) {
         this.touchMode = 'box';
-        this.dragging = true;
         this.game.setSelectionBox({
-          ax: this.touchStart.x,
-          ay: this.touchStart.y,
+          ax: point.startX,
+          ay: point.startY,
           bx: p.x,
           by: p.y,
           active: true,
         });
+        haptic(5);
       } else {
         this.touchMode = 'pan';
-        this.panning = true;
-        this.touchLast = { x: p.x, y: p.y };
-        this.panSamples = [{ t: performance.now(), x: p.x, y: p.y }];
+        this.game.camera.beginDrag();
       }
       return;
     }
 
     if (this.touchMode === 'box') {
       this.game.setSelectionBox({
-        ax: this.touchStart.x,
-        ay: this.touchStart.y,
+        ax: point.startX,
+        ay: point.startY,
         bx: p.x,
         by: p.y,
         active: true,
@@ -350,16 +359,21 @@ export class Input {
     }
 
     if (this.touchMode === 'pan') {
-      this.game.panByScreen(p.x - this.touchLast.x, p.y - this.touchLast.y);
-      this.touchLast = { x: p.x, y: p.y };
       const now = performance.now();
-      this.panSamples.push({ t: now, x: p.x, y: p.y });
-      while (this.panSamples.length > 2 && now - this.panSamples[0].t > 130) this.panSamples.shift();
+      const dt = Math.max(8, now - this.panSampleTime);
+      // Exponential smoothing keeps a flick from feeling twitchy.
+      this.panVX = this.panVX * 0.55 + (dx / dt) * 1000 * 0.45;
+      this.panVY = this.panVY * 0.55 + (dy / dt) * 1000 * 0.45;
+      this.panSampleTime = now;
+      this.game.camera.dragPan(-dx / this.game.camera.zoom, -dy / this.game.camera.zoom);
     }
   }
 
-  private touchUp(ev: PointerEvent): void {
-    const p = this.local(ev);
+  private onTouchUp(ev: PointerEvent, p: { x: number; y: number }): void {
+    const point = this.touches.get(ev.pointerId);
+    if (!point) return;
+    point.x = p.x;
+    point.y = p.y;
     this.touches.delete(ev.pointerId);
     try {
       this.canvas.releasePointerCapture(ev.pointerId);
@@ -367,99 +381,146 @@ export class Input {
       /* ignore */
     }
 
-    if (this.touchMode === 'pinch') {
-      this.game.camera.endPinch();
-      this.pinch = null;
-      if (this.touches.size === 1) {
-        // Continue with the remaining finger as a pan, never as a tap.
-        const remaining = [...this.touches.values()][0];
-        this.touchMode = 'pan';
-        this.panning = true;
-        this.touchStart = { x: remaining.x, y: remaining.y, time: performance.now() };
-        this.touchLast = { x: remaining.x, y: remaining.y };
-        this.panSamples = [{ t: performance.now(), x: remaining.x, y: remaining.y }];
-      } else {
+    if (this.touchMode === 'menu') {
+      this.cancelLongPress();
+      if (!this.touches.size) {
         this.touchMode = 'idle';
-        this.panning = false;
+        // The release that ends a long press must not activate the menu item
+        // that appeared beneath the finger.
+        window.setTimeout(() => this.game.ui.armQuickMenu(), 180);
       }
-      this.pointerInside = false;
+      return;
+    }
+
+    if (this.touchMode === 'pinch') {
+      this.cancelLongPress();
+      if (this.touches.size === 1) {
+        const only = [...this.touches.values()][0];
+        only.lastX = only.x;
+        only.lastY = only.y;
+        this.touchMode = 'pan';
+        this.panVX = 0;
+        this.panVY = 0;
+        this.panSampleTime = performance.now();
+      } else if (!this.touches.size) {
+        this.touchMode = 'idle';
+      }
       return;
     }
 
     if (this.touchMode === 'pending') {
       this.cancelLongPress();
-      const dist = Math.hypot(p.x - this.touchStart.x, p.y - this.touchStart.y);
-      if (dist <= 12) this.handleTap(p.x, p.y);
-    } else if (this.touchMode === 'box') {
-      this.cancelLongPress();
-      this.game.selectBox(this.touchStart.x, this.touchStart.y, p.x, p.y, false);
+      if (!this.touchMoved && !this.suppressTap) {
+        this.handleTap(p.x, p.y);
+      }
+      this.touchMode = 'idle';
       this.game.setSelectionBox(null);
-      this.game.setBoxSelect(false, false);
-      this.game.pulseSelection();
-      haptic(10);
-    } else if (this.touchMode === 'pan') {
-      this.finishPan();
+      return;
+    }
+
+    if (this.touchMode === 'box') {
+      const count = this.game.selectBox(point.startX, point.startY, p.x, p.y, false);
+      this.game.setSelectionBox(null);
+      if (count > 0) {
+        this.game.ui.pulseAt((point.startX + p.x) / 2, (point.startY + p.y) / 2, 'select');
+        this.game.ui.toast(`${count} ${count === 1 ? 'SOLDIER' : 'SOLDIERS'} SELECTED`, 1000);
+        haptic(8);
+      }
+      this.touchMode = 'idle';
+      return;
+    }
+
+    if (this.touchMode === 'pan') {
+      this.game.camera.fling(-this.panVX / this.game.camera.zoom, -this.panVY / this.game.camera.zoom);
+      this.touchMode = 'idle';
+      return;
     }
 
     this.touchMode = 'idle';
-    this.dragging = false;
-    this.panning = false;
-    this.pointerInside = false;
   }
 
-  private cancelTouch(): void {
+  private beginPinch(): void {
     this.cancelLongPress();
-    this.pressUnit = null;
-    this.touches.clear();
-    this.touchMode = 'idle';
-    this.dragging = false;
-    this.panning = false;
-    this.pinch = null;
-    this.game.camera.endPinch();
     this.game.setSelectionBox(null);
+    this.touchMode = 'pinch';
+    this.touchMoved = true;
+    this.suppressTap = true;
+    this.pinchStartZoom = this.game.camera.targetZoom;
+    this.game.camera.beginDrag();
+    const points = [...this.touches.values()];
+    if (points.length < 2) return;
+    this.pinchStartDist = Math.max(1, Math.hypot(points[1].x - points[0].x, points[1].y - points[0].y));
+    this.pinchLastMid = {
+      x: (points[0].x + points[1].x) / 2,
+      y: (points[0].y + points[1].y) / 2,
+    };
   }
 
   private updatePinch(): void {
-    if (!this.pinch) return;
-    const a = this.touches.get(this.pinch.ids[0]);
-    const b = this.touches.get(this.pinch.ids[1]);
-    if (!a || !b) return;
-    const dist = Math.max(24, Math.hypot(b.x - a.x, b.y - a.y));
-    const midX = (a.x + b.x) / 2;
-    const midY = (a.y + b.y) / 2;
-    this.game.camera.updatePinch(dist / this.pinch.startDist, midX, midY);
+    const points = [...this.touches.values()];
+    if (points.length < 2) return;
+    const dist = Math.max(1, Math.hypot(points[1].x - points[0].x, points[1].y - points[0].y));
+    const mid = {
+      x: (points[0].x + points[1].x) / 2,
+      y: (points[0].y + points[1].y) / 2,
+    };
+    this.game.panByScreen(mid.x - this.pinchLastMid.x, mid.y - this.pinchLastMid.y);
+    this.game.camera.pinchTo(
+      this.pinchStartZoom * (dist / this.pinchStartDist),
+      mid.x,
+      mid.y,
+    );
+    this.pinchLastMid = mid;
   }
 
-  private finishPan(): void {
+  private handleTap(x: number, y: number): void {
     const now = performance.now();
-    const samples = this.panSamples.filter((s) => now - s.t < 140);
-    if (samples.length < 2) return;
-    const first = samples[0];
-    const last = samples[samples.length - 1];
-    const dt = (last.t - first.t) / 1000;
-    if (dt < 0.012) return;
-    const screenVx = (last.x - first.x) / dt;
-    const screenVy = (last.y - first.y) / dt;
-    if (Math.hypot(screenVx, screenVy) < 70) return;
-    const zoom = this.game.camera.zoom || 1;
-    this.game.camera.flick(-screenVx / zoom, -screenVy / zoom);
+    const isDouble =
+      this.lastTap.selected &&
+      now - this.lastTap.time < DOUBLE_TAP_MS &&
+      Math.hypot(x - this.lastTap.x, y - this.lastTap.y) < DOUBLE_TAP_DIST;
+
+    if (isDouble && this.game.selection.size) {
+      this.game.focusSelection();
+      this.lastTap = { time: 0, x, y, selected: false };
+      return;
+    }
+
+    const result = this.game.tapAt(x, y);
+    this.lastTap = { time: now, x, y, selected: result === 'select' };
   }
 
-  private scheduleLongPress(): void {
+  private fireLongPress(id: number): void {
+    this.longPressTimer = null;
+    if (this.touchMode !== 'pending' || !this.touches.has(id)) return;
+    const point = this.touches.get(id);
+    if (!point) return;
+    this.touchMode = 'menu';
+    this.suppressTap = true;
+    const opened = this.game.openQuickMenu(point.x, point.y);
+    if (opened) {
+      haptic(16);
+    } else {
+      this.touchMode = 'idle';
+    }
+  }
+
+  private cancelTouch(id: number): void {
     this.cancelLongPress();
-    this.longPressTimer = window.setTimeout(() => {
-      this.longPressTimer = null;
-      if (this.touchMode !== 'pending' || this.touches.size !== 1) return;
-      const point = [...this.touches.values()][0];
-      const unit = this.pressUnit && this.pressUnit.alive ? this.pressUnit : this.game.pickUnit(this.game.camera.screenToWorld(point.x, point.y));
-      this.pressUnit = null;
-      if (!unit) return;
-      this.touchMode = 'menu';
-      this.dragging = false;
-      this.panning = false;
-      this.game.ui.showQuickMenu(unit, point.x, point.y, this.game.selection.size > 0);
-      haptic([10, 26, 10]);
-    }, 430);
+    this.touches.delete(id);
+    this.game.setSelectionBox(null);
+    if (!this.touches.size) {
+      this.touchMode = 'idle';
+      if (this.game.ui.isQuickMenuOpen()) {
+        window.setTimeout(() => this.game.ui.armQuickMenu(), 180);
+      }
+    }
+  }
+
+  private clearTouches(): void {
+    this.cancelLongPress();
+    this.touches.clear();
+    this.touchMode = 'idle';
   }
 
   private cancelLongPress(): void {
@@ -467,75 +528,6 @@ export class Input {
       window.clearTimeout(this.longPressTimer);
       this.longPressTimer = null;
     }
-  }
-
-  private handleTap(sx: number, sy: number): void {
-    const now = performance.now();
-    const world = this.game.camera.screenToWorld(sx, sy);
-    const own = this.game.pickUnit(world, 'blue');
-    const enemy = this.game.pickUnit(world, 'red');
-
-    if (
-      own &&
-      now - this.lastTap.time < 330 &&
-      this.lastTap.unitId === own.id &&
-      Math.hypot(sx - this.lastTap.x, sy - this.lastTap.y) < 34
-    ) {
-      const previous = this.lastTap.selection.filter((u) => u.alive);
-      if (previous.length) this.game.selectUnits(previous, false);
-      else this.game.selectUnits([own], false);
-      this.game.pulseSelection();
-      this.game.focusSelection();
-      this.game.ui.tapRipple(sx, sy, 'focus');
-      haptic(12);
-      this.lastTap.time = 0;
-      return;
-    }
-
-    if (own) {
-      const previous = [...this.game.selection];
-      this.game.selectUnits([own], false);
-      this.game.pulseSelection();
-      this.game.audio.play('select');
-      this.game.ui.tapRipple(sx, sy, 'select');
-      haptic(9);
-      this.lastTap = { time: now, x: sx, y: sy, unitId: own.id, selection: previous };
-      this.lastGroundTap.time = 0;
-      return;
-    }
-
-    this.lastTap.time = 0;
-
-    if (enemy) {
-      this.lastGroundTap.time = 0;
-      if (this.game.selection.size) {
-        this.game.attackUnit(enemy);
-        this.game.ui.tapRipple(sx, sy, 'attack');
-      } else {
-        this.game.ui.toast('SELECT UNITS TO ATTACK', 1300);
-        haptic(14);
-      }
-      return;
-    }
-
-    // Double-tap open ground snaps the camera to the selected force.
-    const doubleGround =
-      now - this.lastGroundTap.time < 320 && Math.hypot(sx - this.lastGroundTap.x, sy - this.lastGroundTap.y) < 36;
-    if (this.game.selection.size && doubleGround) {
-      this.game.focusSelection();
-      this.game.ui.tapRipple(sx, sy, 'focus');
-      haptic(12);
-      this.lastGroundTap.time = 0;
-      return;
-    }
-
-    if (this.game.selection.size) {
-      this.game.commandAt(sx, sy);
-      this.game.ui.tapRipple(sx, sy, 'move');
-      haptic(10);
-      this.lastGroundTap = { time: now, x: sx, y: sy };
-    } else {
-      this.game.clearSelection();
-    }
+    this.longPressId = null;
   }
 }

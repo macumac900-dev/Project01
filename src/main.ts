@@ -1,9 +1,25 @@
 import './style.css';
 import { Game } from './core/game';
+import { isCoarsePointer } from './core/feedback';
 
 const canvas = document.getElementById('game') as HTMLCanvasElement | null;
 const minimap = document.getElementById('minimap') as HTMLCanvasElement | null;
 if (!canvas || !minimap) throw new Error('Game canvas is missing');
+
+// Touch-first HUD: larger hit targets, unit rail and gesture hints.
+function syncTouchClass(): void {
+  document.body.classList.toggle('touch', isCoarsePointer());
+}
+syncTouchClass();
+window.addEventListener(
+  'pointerdown',
+  (ev) => {
+    // A hybrid device that starts with a mouse can still switch to the
+    // thumb-friendly HUD the moment it is touched.
+    if (ev.pointerType === 'touch') document.body.classList.add('touch');
+  },
+  { passive: true },
+);
 
 const game = new Game(canvas, minimap);
 

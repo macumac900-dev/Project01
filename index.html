@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="theme-color" content="#0b0d12" />
     <title>Ironfield — A Pixel RTS</title>
   </head>
@@ -59,36 +59,52 @@
           <span id="selText">NO UNITS SELECTED</span>
         </section>
 
-        <div class="mobile-rail" id="mobileRail" aria-label="Touch orders">
-          <button id="boxBtn" class="rail-btn" type="button" aria-pressed="false">
-            <span class="rail-glyph glyph-box"></span><span class="rail-label">BOX</span>
-          </button>
-          <button id="holdBtn" class="rail-btn" type="button" aria-pressed="false">
-            <span class="rail-glyph glyph-hold"></span><span class="rail-label">HOLD</span>
-          </button>
-          <button id="focusBtn" class="rail-btn" type="button">
-            <span class="rail-glyph glyph-focus"></span><span class="rail-label">FOCUS</span>
-          </button>
+        <div id="pulseLayer" class="pulse-layer" aria-hidden="true"></div>
+
+        <div id="quickMenu" class="quick-menu" role="dialog" aria-label="Unit actions" hidden>
+          <div class="qm-head">
+            <div class="qm-heading">
+              <div class="qm-title" id="qmTitle">MILITIA</div>
+              <div class="qm-sub" id="qmSub">BLUE COMPANY · 100/100 HP</div>
+            </div>
+            <button id="quickMenuClose" class="qm-close" type="button" aria-label="Close unit actions">✕</button>
+          </div>
+          <div id="qmActions" class="qm-actions"></div>
         </div>
 
-        <section class="mobile-bottom" id="mobileBottom" aria-label="Army command bar">
-          <div class="formation-bar" id="formationBar" aria-label="Formation">
-            <span class="formation-label">FORMATION</span>
-            <div class="formation-buttons">
-              <button class="form-btn" data-formation="line" type="button">LINE</button>
-              <button class="form-btn" data-formation="shield" type="button">SHIELD WALL</button>
-              <button class="form-btn" data-formation="loose" type="button">LOOSE</button>
+        <section id="mobileBar" class="mobile-bar" aria-label="Army and orders">
+          <div class="mb-top">
+            <div class="mb-formation" role="group" aria-label="Formation">
+              <button class="formation-btn" type="button" data-formation="line" aria-pressed="true" aria-label="Line formation">
+                <span class="fb-icon icon-line"></span>
+                <span class="fb-label">LINE</span>
+              </button>
+              <button class="formation-btn" type="button" data-formation="shield" aria-pressed="false" aria-label="Shield wall formation">
+                <span class="fb-icon icon-shield"></span>
+                <span class="fb-label">SHIELD</span>
+              </button>
+              <button class="formation-btn" type="button" data-formation="loose" aria-pressed="false" aria-label="Loose formation">
+                <span class="fb-icon icon-loose"></span>
+                <span class="fb-label">LOOSE</span>
+              </button>
+            </div>
+            <div class="mb-tools" role="group" aria-label="Selection tools">
+              <button id="boxSelectBtn" class="tool-btn" type="button" aria-pressed="false" aria-label="Toggle drag box selection">
+                <span class="tool-icon icon-box"></span>
+                <span class="fb-label">BOX</span>
+              </button>
+              <button id="holdBtn" class="tool-btn" type="button" aria-pressed="false" aria-label="Hold position">
+                <span class="tool-icon icon-hold"></span>
+                <span class="fb-label">HOLD</span>
+              </button>
+            </div>
+            <div class="mb-status">
+              <span id="railCount">0/16</span>
+              <span id="railHint">TAP A SOLDIER TO SELECT</span>
             </div>
           </div>
-          <div class="unit-bar">
-            <button id="selectAllBtn" class="bar-all" type="button" aria-label="Select all units">
-              <span>ALL</span><small id="allCount">16</small>
-            </button>
-            <div class="unit-bar-scroll" id="unitCards" aria-label="Army units"></div>
-          </div>
+          <div id="unitRail" class="unit-rail" role="group" aria-label="Your soldiers"></div>
         </section>
-
-        <div id="quickMenu" class="quick-menu" hidden></div>
 
         <section class="panel controls-panel">
           <div class="controls-title">FIELD ORDERS</div>

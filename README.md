@@ -38,25 +38,24 @@ Select with the mouse, march in formation, and wipe out every enemy to take the 
 | `1`–`5` | Recall a control group |
 | `R` | Restart after victory or defeat |
 
-### Touch controls
+### Mobile controls
 
-| Input | Action |
+| Gesture | Action |
 | --- | --- |
-| Tap a soldier | Select it |
-| Double-tap a soldier or empty ground | Centre the camera on your selection |
-| Drag one finger | Pan the camera (with momentum) |
-| Pinch | Zoom in and out around your fingers |
-| Tap empty ground | March the selected troops there |
-| Tap an enemy | Attack it with the selected troops |
-| Long-press a soldier | Open its quick action menu |
-| `BOX` then drag | Draw a selection box; auto-disables after use |
+| One-finger drag | Pan the camera (with momentum) |
+| Pinch | Smooth zoom around your fingers |
+| Tap a soldier | Select that unit |
+| Tap the ground | Move the selected troops in formation |
+| Tap an enemy | Attack with the selected troops |
+| Double-tap a selected soldier | Focus the camera on the selection |
+| Long-press a soldier | Open quick actions (select, hold, centre) |
+| `BOX` button + drag | Draw a one-finger selection box |
 | Unit cards | Tap to add or remove a soldier from the selection |
-| `ALL` | Select the whole army |
-| `LINE` / `SHIELD WALL` / `LOOSE` | Change the movement formation |
-| `HOLD` / `FOCUS` | Hold position / centre on the selection |
+| Formation buttons | Re-form the selection into Line, Shield Wall, or Loose |
+| `HOLD` button | Hold ground with the current selection |
 
-The bottom command bar and side rail are sized for thumbs, and haptics fire on
-supported devices when you select troops or issue orders.
+The bottom command bar, unit rail, and minimap are sized and placed for thumbs,
+and the layout rearranges for landscape and portrait screens.
 
 ### Run
 

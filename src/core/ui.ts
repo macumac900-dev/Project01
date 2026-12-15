@@ -1,12 +1,28 @@
 import type { Camera } from './camera';
-import type { FormationMode } from './formation';
-import { haptic } from './haptics';
+import { haptic } from './feedback';
 import type { World } from './terrain';
-import { UNIT_STATS, type Team, type UnitKind } from './types';
+import { UNIT_STATS, type FormationStyle, type UnitKind } from './types';
 import type { Unit } from './units';
 
 export type GameState = 'playing' | 'won' | 'lost';
-export type QuickAction = 'select' | 'selectAll' | 'hold' | 'focus' | 'attack' | 'center';
+
+export type QuickTone = 'select' | 'hold' | 'focus' | 'attack';
+
+export interface QuickAction {
+  label: string;
+  hint: string;
+  tone: QuickTone;
+  onPick: () => void;
+}
+
+export interface QuickMenuModel {
+  x: number;
+  y: number;
+  title: string;
+  subtitle: string;
+  tone: 'blue' | 'red';
+  actions: QuickAction[];
+}
 
 export interface HudModel {
   units: Unit[];
@@ -21,22 +37,26 @@ export interface HudModel {
   totalEnemies: number;
   kills: number;
   muted: boolean;
-  formationMode: FormationMode;
-  boxSelect: boolean;
+  formationStyle: FormationStyle;
+  boxSelectMode: boolean;
 }
 
 export interface UiHandlers {
   onMute: () => void;
   onRestart: () => void;
   onMinimapJump: (wx: number, wy: number) => void;
-  onFormation: (mode: FormationMode) => void;
-  onSelectAll: () => void;
-  onFocus: () => void;
-  onHold: () => void;
-  onToggleBox: () => void;
   onToggleUnit: (unit: Unit) => void;
-  onQuickAction: (action: QuickAction, unit: Unit) => void;
-  unitThumb: (team: Team, kind: UnitKind) => HTMLCanvasElement;
+  onFormation: (style: FormationStyle) => void;
+  onToggleBoxSelect: () => void;
+  onToggleHold: () => void;
+  onQuickMenuClose: () => void;
+  getUnitIcon: (kind: UnitKind) => HTMLCanvasElement;
+}
+
+interface CardRef {
+  root: HTMLButtonElement;
+  hp: HTMLElement;
+  unit: Unit;
 }
 
 function byId<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -69,26 +89,26 @@ export class UI {
   private statTime = byId('statTime');
   private statSurvivors = byId('statSurvivors');
   private statKills = byId('statKills');
+  private mobileBar = byId('mobileBar');
+  private unitRail = byId('unitRail');
+  private railCount = byId('railCount');
+  private railHint = byId('railHint');
+  private boxBtn = byId<HTMLButtonElement>('boxSelectBtn');
+  private holdBtn = byId<HTMLButtonElement>('holdBtn');
+  private quickMenu = byId('quickMenu');
+  private qmTitle = byId('qmTitle');
+  private qmSub = byId('qmSub');
+  private qmActions = byId('qmActions');
+  private pulseLayer = byId('pulseLayer');
   private minimap: HTMLCanvasElement;
   private miniCtx: CanvasRenderingContext2D;
   private world: World;
+  private handlers: UiHandlers;
   private toastTimer: number | null = null;
   private lastHud = '';
-  private handlers: UiHandlers;
-  private unitCardsEl = byId('unitCards');
-  private unitBar = this.unitCardsEl.closest('.unit-bar') as HTMLElement;
-  private allCount = byId('allCount');
-  private selectAllBtn = byId<HTMLButtonElement>('selectAllBtn');
-  private formButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.form-btn'));
-  private boxBtn = byId<HTMLButtonElement>('boxBtn');
-  private holdBtn = byId<HTMLButtonElement>('holdBtn');
-  private focusBtn = byId<HTMLButtonElement>('focusBtn');
-  private quickMenu = byId('quickMenu');
-  private quickUnit: Unit | null = null;
-  private unitsById = new Map<number, Unit>();
-  private cards = new Map<number, { root: HTMLButtonElement; hp: HTMLElement }>();
+  private cards = new Map<number, CardRef>();
   private rosterKey = '';
-  private lastSelectionKey = '';
+  private selectionKey = '';
 
   constructor(minimap: HTMLCanvasElement, world: World, handlers: UiHandlers) {
     this.minimap = minimap;
@@ -98,26 +118,36 @@ export class UI {
     this.handlers = handlers;
     this.soundBtn.addEventListener('click', () => handlers.onMute());
     byId<HTMLButtonElement>('restartBtn').addEventListener('click', () => handlers.onRestart());
-    this.selectAllBtn.addEventListener('click', () => {
-      haptic(8);
-      handlers.onSelectAll();
+
+    this.unitRail.addEventListener('click', (ev) => {
+      const card = (ev.target as HTMLElement).closest<HTMLButtonElement>('[data-unit-id]');
+      if (!card) return;
+      this.hideQuickMenu();
+      const unit = this.cards.get(Number(card.dataset.unitId))?.unit;
+      if (unit) handlers.onToggleUnit(unit);
     });
-    this.focusBtn.addEventListener('click', () => handlers.onFocus());
-    this.boxBtn.addEventListener('click', () => handlers.onToggleBox());
-    this.holdBtn.addEventListener('click', () => {
-      haptic(8);
-      handlers.onHold();
-    });
-    for (const btn of this.formButtons) {
-      btn.addEventListener('click', () => handlers.onFormation(btn.dataset.formation as FormationMode));
+
+    for (const btn of this.formationButtons()) {
+      btn.addEventListener('click', () => {
+        this.hideQuickMenu();
+        const style = btn.dataset.formation as FormationStyle | undefined;
+        if (style) handlers.onFormation(style);
+        haptic(9);
+      });
     }
-    document.addEventListener('pointerdown', (ev) => {
-      if (this.quickMenu.hidden) return;
-      if (!this.quickMenu.contains(ev.target as Node)) this.hideQuickMenu();
+    this.boxBtn.addEventListener('click', () => {
+      this.hideQuickMenu();
+      handlers.onToggleBoxSelect();
     });
+    this.holdBtn.addEventListener('click', () => {
+      this.hideQuickMenu();
+      handlers.onToggleHold();
+    });
+    byId<HTMLButtonElement>('quickMenuClose').addEventListener('click', () => handlers.onQuickMenuClose());
 
     let dragging = false;
     const jump = (ev: PointerEvent) => {
+      this.hideQuickMenu();
       const rect = this.minimap.getBoundingClientRect();
       const px = (ev.clientX - rect.left) / rect.width;
       const py = (ev.clientY - rect.top) / rect.height;
@@ -125,7 +155,6 @@ export class UI {
     };
     this.minimap.addEventListener('pointerdown', (ev) => {
       ev.preventDefault();
-      haptic(6);
       dragging = true;
       this.minimap.setPointerCapture(ev.pointerId);
       jump(ev);
@@ -139,6 +168,14 @@ export class UI {
     this.minimap.addEventListener('pointercancel', () => {
       dragging = false;
     });
+  }
+
+  private formationButtons(): HTMLButtonElement[] {
+    return [...document.querySelectorAll<HTMLButtonElement>('[data-formation]')];
+  }
+
+  isQuickMenuOpen(): boolean {
+    return !this.quickMenu.hidden;
   }
 
   setMuted(muted: boolean): void {
@@ -157,8 +194,12 @@ export class UI {
     const remaining = red;
     const done = model.totalEnemies - remaining;
     const pct = model.totalEnemies > 0 ? Math.round((done / model.totalEnemies) * 100) : 100;
+    const selectionIds = [...model.selection]
+      .map((u) => u.id)
+      .sort((a, b) => a - b)
+      .join(',');
 
-    const hudKey = `${blue}|${red}|${pct}|${Math.floor(model.time)}|${model.selection.size}|${model.muted}|${model.camera.zoom.toFixed(2)}`;
+    const hudKey = `${blue}|${red}|${pct}|${Math.floor(model.time)}|${selectionIds}|${model.muted}|${model.camera.zoom.toFixed(2)}`;
     if (hudKey !== this.lastHud) {
       this.lastHud = hudKey;
       this.blueCount.textContent = String(blue);
@@ -189,207 +230,119 @@ export class UI {
       }
     }
 
-    this.syncMobile(model);
+    this.syncMobileBar(model);
     this.syncTooltip(model);
     this.drawMinimap(model);
   }
 
-  private syncMobile(model: HudModel): void {
-    if (!document.body.classList.contains('mobile-ui')) return;
-    const army = model.units.filter((u) => u.alive && u.team === 'blue');
-    this.unitsById.clear();
-    for (const u of army) this.unitsById.set(u.id, u);
+  private syncMobileBar(model: HudModel): void {
+    if (!document.body.classList.contains('touch')) return;
 
-    const rosterKey = army.map((u) => u.id).join(',');
-    if (rosterKey !== this.rosterKey) {
-      this.rosterKey = rosterKey;
-      this.rebuildUnitCards(army);
+    const living = model.units.filter((u) => u.alive && u.team === 'blue').sort((a, b) => a.id - b.id);
+    const key = living.map((u) => u.id).join(',');
+    if (key !== this.rosterKey) {
+      const scroll = this.unitRail.scrollLeft;
+      this.rosterKey = key;
+      this.cards.clear();
+      this.unitRail.replaceChildren();
+      for (const unit of living) this.unitRail.append(this.createCard(unit));
+      this.unitRail.scrollLeft = scroll;
     }
 
-    const selected = army.filter((u) => u.selected);
-    const selectionKey = selected.map((u) => u.id).join(',');
-    const selectionChanged = selectionKey !== this.lastSelectionKey;
-    this.lastSelectionKey = selectionKey;
-
-    for (const u of army) {
-      const card = this.cards.get(u.id);
+    let selected = 0;
+    for (const unit of living) {
+      const card = this.cards.get(unit.id);
       if (!card) continue;
-      card.root.classList.toggle('is-selected', u.selected);
-      card.root.setAttribute('aria-pressed', String(u.selected));
-      card.hp.style.width = `${Math.round(u.hpFrac * 100)}%`;
-      if (selectionChanged && u.selected) {
-        card.root.classList.remove('pop');
-        void card.root.offsetWidth;
-        card.root.classList.add('pop');
+      const isSelected = model.selection.has(unit);
+      if (isSelected) selected++;
+      if (card.root.classList.contains('is-selected') !== isSelected) {
+        card.root.classList.toggle('is-selected', isSelected);
+        card.root.setAttribute('aria-pressed', String(isSelected));
+      }
+      const frac = Math.max(0, Math.min(1, unit.hpFrac));
+      card.hp.style.transform = `scaleX(${frac.toFixed(3)})`;
+    }
+
+    this.railCount.textContent = `${selected}/${living.length}`;
+    this.railHint.textContent = selected
+      ? 'TAP CARD TO TOGGLE · DOUBLE-TAP UNIT TO FOCUS'
+      : 'TAP A SOLDIER OR USE BOX SELECT';
+
+    const selectionKey = [...model.selection]
+      .map((u) => u.id)
+      .sort((a, b) => a - b)
+      .join(',');
+    if (selectionKey !== this.selectionKey) {
+      this.selectionKey = selectionKey;
+      const first = [...model.selection][0];
+      const card = first ? this.cards.get(first.id) : undefined;
+      if (card) this.revealCard(card.root);
+    }
+
+    for (const btn of this.formationButtons()) {
+      const active = btn.dataset.formation === model.formationStyle;
+      if (btn.classList.contains('is-active') !== active) {
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', String(active));
       }
     }
+    if (this.boxBtn.classList.contains('is-active') !== model.boxSelectMode) {
+      this.boxBtn.classList.toggle('is-active', model.boxSelectMode);
+      this.boxBtn.setAttribute('aria-pressed', String(model.boxSelectMode));
+    }
+    const selectedUnits = [...model.selection].filter((u) => u.alive);
+    const holding = selectedUnits.length > 0 && selectedUnits.every((u) => u.order === 'hold');
+    if (this.holdBtn.classList.contains('is-active') !== holding) {
+      this.holdBtn.classList.toggle('is-active', holding);
+      this.holdBtn.setAttribute('aria-pressed', String(holding));
+    }
+  }
 
-    if (selectionChanged && selected.length) {
-      const first = this.cards.get(selected[0].id);
-      if (first) {
-        const bar = this.unitCardsEl;
-        const left = first.root.offsetLeft;
-        const right = left + first.root.offsetWidth;
-        if (left < bar.scrollLeft || right > bar.scrollLeft + bar.clientWidth) {
-          first.root.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
-        }
-      }
+  private createCard(unit: Unit): HTMLButtonElement {
+    const root = document.createElement('button');
+    root.type = 'button';
+    root.className = `unit-card kind-${unit.kind}`;
+    root.dataset.unitId = String(unit.id);
+    root.setAttribute('aria-label', `${UNIT_STATS[unit.kind].name}, ${Math.ceil(unit.hp)} hit points`);
+    root.setAttribute('aria-pressed', 'false');
+
+    const icon = document.createElement('canvas');
+    icon.width = 28;
+    icon.height = 28;
+    icon.className = 'uc-icon';
+    const ctx = icon.getContext('2d');
+    if (ctx) {
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(this.handlers.getUnitIcon(unit.kind), 0, 0);
     }
 
-    this.allCount.textContent = `${selected.length}/${army.length}`;
-    this.selectAllBtn.classList.toggle('is-active', army.length > 0 && selected.length === army.length);
-    this.selectAllBtn.setAttribute('aria-pressed', String(army.length > 0 && selected.length === army.length));
+    const short = document.createElement('span');
+    short.className = 'uc-short';
+    short.textContent = UNIT_STATS[unit.kind].short;
 
-    this.formButtons.forEach((btn) => {
-      const active = btn.dataset.formation === model.formationMode;
-      btn.classList.toggle('is-active', active);
-      btn.setAttribute('aria-pressed', String(active));
-    });
+    const hpWrap = document.createElement('span');
+    hpWrap.className = 'uc-hp';
+    const hp = document.createElement('i');
+    hpWrap.append(hp);
 
-    this.boxBtn.classList.toggle('is-active', model.boxSelect);
-    this.boxBtn.setAttribute('aria-pressed', String(model.boxSelect));
-    document.body.classList.toggle('box-mode', model.boxSelect);
-
-    const allHolding = selected.length > 0 && selected.every((u) => u.order === 'hold');
-    this.holdBtn.classList.toggle('is-active', allHolding);
-    this.holdBtn.setAttribute('aria-pressed', String(allHolding));
-    this.focusBtn.classList.toggle('is-dim', selected.length === 0);
-    this.holdBtn.classList.toggle('is-dim', selected.length === 0);
-
-    if (this.quickUnit && (!this.quickUnit.alive || model.state !== 'playing')) this.hideQuickMenu();
+    root.append(icon, short, hpWrap);
+    this.cards.set(unit.id, { root, hp, unit });
+    return root;
   }
 
-  private rebuildUnitCards(army: Unit[]): void {
-    this.unitCardsEl.replaceChildren();
-    this.cards.clear();
-    const frag = document.createDocumentFragment();
-    for (const u of army) {
-      const card = document.createElement('button');
-      card.type = 'button';
-      card.className = 'unit-card';
-      card.dataset.id = String(u.id);
-      card.setAttribute('aria-label', `${UNIT_STATS[u.kind].name}`);
-      card.setAttribute('aria-pressed', String(u.selected));
-
-      const portrait = this.handlers.unitThumb('blue', u.kind);
-      portrait.className = 'uc-portrait';
-      portrait.setAttribute('aria-hidden', 'true');
-
-      const kind = document.createElement('span');
-      kind.className = 'uc-kind';
-      kind.textContent = UNIT_STATS[u.kind].short;
-
-      const hp = document.createElement('span');
-      hp.className = 'uc-hp';
-      const hpFill = document.createElement('i');
-      hp.appendChild(hpFill);
-
-      card.append(portrait, kind, hp);
-      card.addEventListener('click', (ev) => {
-        ev.preventDefault();
-        this.handlers.onToggleUnit(u);
-      });
-      frag.appendChild(card);
-      this.cards.set(u.id, { root: card, hp: hpFill });
-    }
-    this.unitCardsEl.appendChild(frag);
-  }
-
-  pulseSelection(): void {
-    this.unitBar.classList.remove('pulse');
-    void this.unitBar.offsetWidth;
-    this.unitBar.classList.add('pulse');
-    window.setTimeout(() => this.unitBar.classList.remove('pulse'), 320);
-  }
-
-  /** Short screen-space ripple that confirms a tap or order. */
-  tapRipple(x: number, y: number, kind: 'select' | 'move' | 'attack' | 'focus' = 'select'): void {
-    const el = document.createElement('span');
-    el.className = `tap-ripple ${kind}`;
-    el.style.left = `${Math.round(x)}px`;
-    el.style.top = `${Math.round(y)}px`;
-    this.toastEl.parentElement?.appendChild(el);
-    window.setTimeout(() => el.remove(), 480);
-  }
-
-  showQuickMenu(unit: Unit, clientX: number, clientY: number, hasSelection: boolean): void {
-    this.quickUnit = unit;
-    const enemy = unit.team === 'red';
-    const actions: Array<{ action: QuickAction; label: string; hot?: boolean; disabled?: boolean }> = enemy
-      ? [
-          { action: 'attack', label: 'ATTACK', hot: true, disabled: !hasSelection },
-          { action: 'center', label: 'CENTER' },
-        ]
-      : [
-          { action: 'select', label: 'SELECT' },
-          { action: 'selectAll', label: 'ALL ARMY' },
-          { action: 'hold', label: 'HOLD' },
-          { action: 'focus', label: 'FOCUS' },
-        ];
-
-    this.quickMenu.replaceChildren();
-    this.quickMenu.hidden = false;
-    this.quickMenu.classList.add('open');
-    this.quickMenu.setAttribute('role', 'menu');
-
-    const head = document.createElement('div');
-    head.className = 'qm-head';
-    const title = document.createElement('div');
-    title.className = 'qm-title';
-    title.textContent = UNIT_STATS[unit.kind].name.toUpperCase();
-    const meta = document.createElement('div');
-    meta.className = `qm-meta qm-${unit.team}`;
-    meta.textContent = `${enemy ? 'RED BANNER' : 'BLUE COMPANY'} · ${Math.ceil(unit.hp)}/${unit.maxHp} HP`;
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.className = 'qm-close';
-    close.setAttribute('aria-label', 'Close menu');
-    close.textContent = '×';
-    close.addEventListener('click', () => this.hideQuickMenu());
-    const text = document.createElement('div');
-    text.append(title, meta);
-    head.append(text, close);
-
-    const grid = document.createElement('div');
-    grid.className = 'qm-grid';
-    for (const item of actions) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `qm-action${item.hot ? ' hot' : ''}`;
-      btn.textContent = item.label;
-      btn.setAttribute('role', 'menuitem');
-      btn.disabled = Boolean(item.disabled);
-      btn.addEventListener('click', () => {
-        this.handlers.onQuickAction(item.action, unit);
-        this.hideQuickMenu();
-      });
-      grid.appendChild(btn);
-    }
-    this.quickMenu.append(head, grid);
-
-    const rect = this.quickMenu.getBoundingClientRect();
-    const bottomBar = document.getElementById('mobileBottom')?.getBoundingClientRect();
-    const barTop = bottomBar ? bottomBar.top : window.innerHeight;
-    let x = clientX - rect.width / 2;
-    let y = clientY - rect.height - 20;
-    x = Math.max(8, Math.min(window.innerWidth - rect.width - 8, x));
-    if (y < 8) y = Math.min(barTop - rect.height - 10, clientY + 24);
-    y = Math.max(8, Math.min(barTop - rect.height - 10, y));
-    this.quickMenu.style.left = `${Math.round(x)}px`;
-    this.quickMenu.style.top = `${Math.round(y)}px`;
-  }
-
-  hideQuickMenu(): void {
-    if (this.quickMenu.hidden) return;
-    this.quickMenu.hidden = true;
-    this.quickMenu.classList.remove('open');
-    this.quickMenu.replaceChildren();
-    this.quickUnit = null;
+  /** Keep the newly selected card inside the thumb-reachable rail. */
+  private revealCard(card: HTMLButtonElement): void {
+    const rail = this.unitRail;
+    const railRect = rail.getBoundingClientRect();
+    const cardRect = card.getBoundingClientRect();
+    if (cardRect.left >= railRect.left + 4 && cardRect.right <= railRect.right - 4) return;
+    const target = rail.scrollLeft + (cardRect.left - railRect.left) - 8;
+    rail.scrollTo({ left: Math.max(0, target), behavior: 'smooth' });
   }
 
   private syncTooltip(model: HudModel): void {
     const u = model.hovered;
-    if (!u || !u.alive || model.state !== 'playing') {
+    if (document.body.classList.contains('touch') || !u || !u.alive || model.state !== 'playing') {
       this.tooltip.hidden = true;
       return;
     }
@@ -457,6 +410,93 @@ export class UI {
     ctx.fillRect(r.x - 1, r.y + r.h - 2, 1, 3);
   }
 
+  showQuickMenu(model: QuickMenuModel): void {
+    this.clearToast();
+    this.qmTitle.textContent = model.title;
+    this.qmSub.textContent = model.subtitle;
+    this.qmSub.className = `qm-sub team-${model.tone}`;
+    this.qmActions.replaceChildren();
+    for (const action of model.actions) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `qm-action tone-${action.tone}`;
+      const label = document.createElement('span');
+      label.className = 'qa-label';
+      label.textContent = action.label;
+      const hint = document.createElement('span');
+      hint.className = 'qa-hint';
+      hint.textContent = action.hint;
+      btn.append(label, hint);
+      btn.addEventListener('click', () => {
+        this.hideQuickMenu();
+        action.onPick();
+        this.handlers.onQuickMenuClose();
+      });
+      this.qmActions.append(btn);
+    }
+
+    this.quickMenu.hidden = false;
+    this.quickMenu.classList.remove('armed');
+    this.quickMenu.classList.add('open');
+    const width = this.quickMenu.offsetWidth;
+    const height = this.quickMenu.offsetHeight;
+    const margin = 10;
+    const gap = 18;
+    const vw = window.innerWidth;
+    const barHeight = this.mobileBar.getBoundingClientRect().height;
+    const maxBottom = window.innerHeight - Math.max(barHeight, 0) - 8;
+    const maxTop = Math.max(margin, maxBottom - height);
+    const clampX = (value: number) => Math.max(margin, Math.min(vw - width - margin, value));
+    const clampY = (value: number) => Math.max(margin, Math.min(maxTop, value));
+
+    let left = clampX(model.x - width / 2);
+    let top = model.y - height - gap;
+    let placement: 'above' | 'below' | 'side' = 'above';
+
+    if (top < margin) {
+      const belowTop = model.y + gap;
+      if (belowTop <= maxTop) {
+        top = belowTop;
+        placement = 'below';
+      } else {
+        // No vertical room: stand beside the touch point so the unit stays visible.
+        const right = model.x + gap + width;
+        left = clampX(right <= vw - margin ? model.x + gap : model.x - width - gap);
+        top = clampY(model.y - height / 2);
+        placement = 'side';
+      }
+    } else {
+      top = clampY(top);
+    }
+
+    this.quickMenu.style.left = `${Math.round(left)}px`;
+    this.quickMenu.style.top = `${Math.round(top)}px`;
+    this.quickMenu.classList.toggle('below', placement === 'below');
+    this.quickMenu.classList.toggle('side', placement === 'side');
+  }
+
+  /** Let the menu take pointer input only after the long-press finger lifts. */
+  armQuickMenu(): void {
+    if (this.quickMenu.hidden) return;
+    this.quickMenu.classList.add('armed');
+  }
+
+  hideQuickMenu(): void {
+    if (this.quickMenu.hidden) return;
+    this.quickMenu.hidden = true;
+    this.quickMenu.classList.remove('open', 'below', 'side', 'armed');
+  }
+
+  pulseAt(x: number, y: number, tone: 'select' | 'order' | 'attack'): void {
+    const el = document.createElement('span');
+    el.className = `tap-pulse tone-${tone}`;
+    el.style.left = `${Math.round(x)}px`;
+    el.style.top = `${Math.round(y)}px`;
+    this.pulseLayer.append(el);
+    el.addEventListener('animationend', () => el.remove(), { once: true });
+    window.setTimeout(() => el.remove(), 700);
+  }
+
   toast(text: string, duration = 2200): void {
     this.toastEl.textContent = text;
     this.toastEl.classList.add('show');
@@ -465,6 +505,14 @@ export class UI {
       this.toastEl.classList.remove('show');
       this.toastTimer = null;
     }, duration);
+  }
+
+  clearToast(): void {
+    if (this.toastTimer !== null) {
+      window.clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    this.toastEl.classList.remove('show');
   }
 
   showOverlay(state: GameState, stats: { time: number; survivors: number; kills: number }): void {

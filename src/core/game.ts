@@ -1,12 +1,12 @@
 import { AudioFx } from './audio';
 import { Camera } from './camera';
-import { assignSlots, planFormation, type FormationMode } from './formation';
-import { haptic } from './haptics';
+import { haptic, isCoarsePointer } from './feedback';
+import { assignSlots, planFormation } from './formation';
 import { Input } from './input';
 import { Renderer, type BloodDecal, type Corpse, type OrderMarker, type Particle, type SelectionBox } from './render';
 import { buildSpriteAssets } from './sprites';
 import { buildWorld, type World } from './terrain';
-import { TEAM_PALETTE, type Squad, type Team, type UnitKind, type Vec } from './types';
+import { TEAM_PALETTE, type FormationStyle, type Squad, type Team, type UnitKind, type Vec } from './types';
 import { UI, type GameState, type QuickAction } from './ui';
 import { Unit } from './units';
 
@@ -60,13 +60,13 @@ export class Game {
   time = 0;
   kills = 0;
   totalEnemies = 0;
-  formationMode: FormationMode = 'shield';
-  boxSelect = false;
   hovered: Unit | null = null;
   hoverWorld: Vec | null = null;
   pointerX = 0;
   pointerY = 0;
   selectionBox: SelectionBox | null = null;
+  formationStyle: FormationStyle = 'line';
+  boxSelectMode = false;
 
   private defaultZoom = 2.2;
   private endTimer = 0;
@@ -94,14 +94,12 @@ export class Game {
       onMinimapJump: (wx, wy) => {
         if (this.state === 'playing') this.camera.centerOn(wx, wy);
       },
-      onFormation: (mode) => this.setFormation(mode),
-      onSelectAll: () => this.selectAllArmy(),
-      onFocus: () => this.focusSelection(),
-      onHold: () => this.toggleHold(),
-      onToggleBox: () => this.toggleBoxSelect(),
       onToggleUnit: (unit) => this.toggleUnitSelection(unit),
-      onQuickAction: (action, unit) => this.quickAction(action, unit),
-      unitThumb: (team, kind) => this.renderer.unitThumb(team, kind),
+      onFormation: (style) => this.setFormation(style),
+      onToggleBoxSelect: () => this.toggleBoxSelect(),
+      onToggleHold: () => this.toggleHold(),
+      onQuickMenuClose: () => this.closeQuickMenu(),
+      getUnitIcon: (kind) => this.renderer.unitPortrait('blue', kind),
     });
     this.input = new Input(canvas, this);
     this.resize(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
@@ -117,12 +115,11 @@ export class Game {
     this.screenH = h;
     this.renderer.resize(w, h, dpr);
     this.camera.resize(w, h);
-    const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
-    const mobile = coarse || window.innerWidth <= 820;
-    document.body.classList.toggle('mobile-ui', mobile);
     if (!this.hasSized) {
       this.hasSized = true;
-      this.defaultZoom = Math.max(1.4, Math.min(2.8, Math.min(w / 560, h / 320)));
+      this.defaultZoom = isCoarsePointer()
+        ? Math.max(1.35, Math.min(2.2, Math.min(w / 420, h / 360)))
+        : Math.max(1.4, Math.min(2.8, Math.min(w / 560, h / 320)));
       this.camera.setZoom(this.defaultZoom);
     }
     this.camera.clamp();
@@ -140,8 +137,6 @@ export class Game {
     this.kills = 0;
     this.time = 0;
     this.state = 'playing';
-    this.formationMode = 'shield';
-    this.boxSelect = false;
     this.endTimer = 0;
     this.endStats = null;
     this.overlayShown = false;
@@ -151,6 +146,8 @@ export class Game {
     this.squadTimer = 0;
     this.smokeTimer = 0;
     this.lastClick = { time: 0, id: -1 };
+    this.formationStyle = 'line';
+    this.boxSelectMode = false;
 
     this.spawnArmy('blue', PLAYER_COMP, { x: 430, y: 658 }, -1);
 
@@ -166,13 +163,21 @@ export class Game {
     this.totalEnemies = this.units.filter((u) => u.team === 'red').length;
 
     this.camera.setZoom(this.defaultZoom);
-    this.camera.centerOn(this.world.start.x, this.world.start.y);
+    if (isCoarsePointer()) {
+      // Phones are narrow: open on the player's company rather than the
+      // geometric centre of the field.
+      const army = this.units.filter((u) => u.alive && u.team === 'blue');
+      const c = centroid(army);
+      this.camera.centerOn(c.x + 52, c.y - 18);
+    } else {
+      this.camera.centerOn(this.world.start.x, this.world.start.y);
+    }
     this.ui.hideOverlay();
     this.ui.hideQuickMenu();
     this.ui.setMuted(this.audio.muted);
     this.ui.toast(
-      document.body.classList.contains('mobile-ui')
-        ? 'TAP TO SELECT  •  DRAG TO PAN  •  PINCH TO ZOOM  •  DOUBLE-TAP TO FOCUS'
+      isCoarsePointer()
+        ? 'DRAG TO PAN  •  TAP TO SELECT  •  HOLD FOR ORDERS'
         : 'DRAG TO SELECT  •  RIGHT-CLICK TO COMMAND  •  TAKE THE FIELD',
       4600,
     );
@@ -185,7 +190,7 @@ export class Game {
 
   private spawnArmy(team: Team, comp: UnitKind[], center: Vec, squadId: number): void {
     const groupCenter = { x: center.x + (team === 'red' ? 90 : -90), y: center.y };
-    const plan = planFormation(comp.length, center, groupCenter, this.world, 'shield');
+    const plan = planFormation(comp.length, center, groupCenter, this.world);
     const dir = { x: center.x - groupCenter.x, y: center.y - groupCenter.y };
     const len = Math.hypot(dir.x, dir.y) || 1;
     const nx = dir.x / len;
@@ -235,8 +240,8 @@ export class Game {
       totalEnemies: this.totalEnemies,
       kills: this.kills,
       muted: this.audio.muted,
-      formationMode: this.formationMode,
-      boxSelect: this.boxSelect,
+      formationStyle: this.formationStyle,
+      boxSelectMode: this.boxSelectMode,
     });
   }
 
@@ -257,7 +262,7 @@ export class Game {
 
   private edgePoint(): { x: number; y: number } | null {
     if (this.state !== 'playing') return null;
-    if (this.input.lastPointerType !== 'mouse') return null;
+    if (this.input.pointerType !== 'mouse') return null;
     if (!this.input.pointerInside || this.input.dragging || this.input.panning) return null;
     return { x: this.input.pointer.x, y: this.input.pointer.y };
   }
@@ -266,7 +271,7 @@ export class Game {
   /* Selection                                                          */
   /* ------------------------------------------------------------------ */
 
-  pickUnit(pos: Vec, team?: Team): Unit | null {
+  pickUnit(pos: Vec, team?: Team, pad = 0): Unit | null {
     let best: Unit | null = null;
     let bestD = Infinity;
     for (const u of this.units) {
@@ -275,7 +280,7 @@ export class Game {
       const dx = pos.x - u.x;
       const dy = pos.y - (u.y - 8);
       const d = Math.hypot(dx, dy);
-      const hit = 7 + u.radius;
+      const hit = 7 + u.radius + pad;
       if (d <= hit && d < bestD) {
         bestD = d;
         best = u;
@@ -328,8 +333,8 @@ export class Game {
     }
   }
 
-  selectBox(ax: number, ay: number, bx: number, by: number, additive: boolean): void {
-    if (this.state !== 'playing') return;
+  selectBox(ax: number, ay: number, bx: number, by: number, additive: boolean): number {
+    if (this.state !== 'playing') return 0;
     const p1 = this.camera.screenToWorld(Math.min(ax, bx), Math.min(ay, by));
     const p2 = this.camera.screenToWorld(Math.max(ax, bx), Math.max(ay, by));
     const found = this.units.filter(
@@ -341,6 +346,55 @@ export class Game {
     } else if (!additive) {
       this.clearSelection();
     }
+    return found.length;
+  }
+
+  /**
+   * Touch-friendly single tap. Selection is immediate, empty ground issues a
+   * formation move, and enemies are focused by the current selection.
+   */
+  tapAt(sx: number, sy: number): 'select' | 'move' | 'attack' | 'none' {
+    if (this.state !== 'playing') return 'none';
+    const pos = this.camera.screenToWorld(sx, sy);
+    const enemy = this.pickUnit(pos, 'red', 6);
+    if (enemy) {
+      if (!this.selectionList().length) {
+        this.ui.toast('SELECT YOUR TROOPS FIRST', 1200);
+        return 'none';
+      }
+      this.orderAttack(enemy);
+      this.ui.pulseAt(sx, sy, 'attack');
+      haptic(12);
+      return 'attack';
+    }
+
+    const friendly = this.pickUnit(pos, 'blue', 6);
+    if (friendly) {
+      if (!(this.selection.size === 1 && this.selection.has(friendly))) {
+        this.selectUnits([friendly], false);
+        this.audio.play('select');
+      }
+      this.ui.pulseAt(sx, sy, 'select');
+      haptic(7);
+      return 'select';
+    }
+
+    if (this.selectionList().length) {
+      this.commandAt(sx, sy);
+      this.ui.pulseAt(sx, sy, 'order');
+      haptic(12);
+      return 'move';
+    }
+
+    if (this.selection.size) this.clearSelection();
+    return 'none';
+  }
+
+  toggleUnitSelection(unit: Unit): void {
+    if (!unit.alive || this.state !== 'playing') return;
+    this.toggleSelection(unit);
+    this.audio.play('select');
+    haptic(6);
   }
 
   selectUnits(units: Unit[], additive: boolean): void {
@@ -349,7 +403,6 @@ export class Game {
       if (!u.alive) continue;
       this.selection.add(u);
       u.selected = true;
-      u.selectT = Math.max(u.selectT, 0.8);
     }
   }
 
@@ -360,7 +413,6 @@ export class Game {
     } else {
       this.selection.add(unit);
       unit.selected = true;
-      unit.selectT = 1;
     }
   }
 
@@ -373,25 +425,8 @@ export class Game {
     if (this.state !== 'playing') return;
     const army = this.units.filter((u) => u.alive && u.team === 'blue');
     this.selectUnits(army, false);
-    this.pulseSelection();
     this.audio.play('select');
     this.ui.toast(`${army.length} SOLDIERS SELECTED`, 1300);
-  }
-
-  /** Toggle one unit from the mobile roster without disturbing the rest. */
-  toggleUnitSelection(unit: Unit): void {
-    if (this.state !== 'playing' || !unit.alive || unit.team !== 'blue') return;
-    this.toggleSelection(unit);
-    this.pulseSelection();
-    this.audio.play('select');
-    haptic(8);
-  }
-
-  pulseSelection(): void {
-    for (const u of this.selection) {
-      if (u.alive) u.selectT = 1;
-    }
-    this.ui.pulseSelection();
   }
 
   selectionList(): Unit[] {
@@ -410,18 +445,12 @@ export class Game {
     const enemy = this.pickUnit(pos, 'red');
 
     if (enemy) {
-      for (const u of selected) {
-        u.target = enemy;
-        u.dest = null;
-        u.order = 'attack';
-      }
-      this.markers.push({ kind: 'attack', x: enemy.x, y: enemy.y, age: 0, duration: 0.8, target: enemy });
-      this.audio.play('command');
+      this.orderAttack(enemy);
       return;
     }
 
     const center = centroid(selected);
-    const plan = planFormation(selected.length, pos, center, this.world, this.formationMode);
+    const plan = planFormation(selected.length, pos, center, this.world, this.formationStyle);
     const pairs = assignSlots(selected, plan.slots);
     for (const { unit, slot } of pairs) {
       unit.dest = { x: slot.x, y: slot.y };
@@ -430,6 +459,182 @@ export class Game {
     }
     this.markers.push({ kind: 'move', x: pos.x, y: pos.y, age: 0, duration: 0.7, slots: plan.slots });
     this.audio.play('command');
+  }
+
+  orderAttack(enemy: Unit): void {
+    const selected = this.selectionList();
+    if (!selected.length || !enemy.alive) return;
+    for (const u of selected) {
+      u.target = enemy;
+      u.dest = null;
+      u.order = 'attack';
+    }
+    this.markers.push({ kind: 'attack', x: enemy.x, y: enemy.y, age: 0, duration: 0.8, target: enemy });
+    this.audio.play('command');
+  }
+
+  setFormation(style: FormationStyle): void {
+    this.formationStyle = style;
+    haptic(9);
+    const selected = this.selectionList();
+    const label = style === 'shield' ? 'SHIELD WALL' : style.toUpperCase();
+    if (!selected.length) {
+      this.ui.toast(`${label} FORMATION SET`, 1200);
+      return;
+    }
+
+    const center = centroid(selected);
+    const dir = this.formationDirection(selected, center);
+    const plan = planFormation(
+      selected.length,
+      center,
+      { x: center.x - dir.x * 90, y: center.y - dir.y * 90 },
+      this.world,
+      style,
+    );
+    const pairs = assignSlots(selected, plan.slots);
+    for (const { unit, slot } of pairs) {
+      unit.dest = { x: slot.x, y: slot.y };
+      unit.order = 'move';
+      unit.target = null;
+    }
+    this.markers.push({ kind: 'move', x: center.x, y: center.y, age: 0, duration: 0.7, slots: plan.slots });
+    const screen = this.camera.worldToScreen(center.x, center.y);
+    this.ui.pulseAt(screen.x, screen.y, 'order');
+    const count = selected.length;
+    this.ui.toast(`${label}  •  ${count} ${count === 1 ? 'SOLDIER' : 'SOLDIERS'} REFORMING`, 1300);
+    this.audio.play('command');
+  }
+
+  toggleBoxSelect(): void {
+    this.boxSelectMode = !this.boxSelectMode;
+    haptic(this.boxSelectMode ? 12 : 7);
+    this.ui.toast(this.boxSelectMode ? 'BOX SELECT — DRAG TO SELECT' : 'DRAG TO PAN', 1500);
+    if (!this.boxSelectMode) this.setSelectionBox(null);
+  }
+
+  private formationDirection(units: Unit[], center: Vec): Vec {
+    let nearest: Unit | null = null;
+    let best = Infinity;
+    for (const u of this.units) {
+      if (!u.alive || u.team !== 'red') continue;
+      const d = Math.hypot(u.x - center.x, u.y - center.y);
+      if (d < best) {
+        best = d;
+        nearest = u;
+      }
+    }
+    if (nearest) {
+      const len = Math.hypot(nearest.x - center.x, nearest.y - center.y) || 1;
+      return { x: (nearest.x - center.x) / len, y: (nearest.y - center.y) / len };
+    }
+    const facing = units.reduce((sum, u) => sum + u.facing, 0);
+    return facing < 0 ? { x: -1, y: 0 } : { x: 1, y: 0 };
+  }
+
+  focusSelection(): void {
+    const selected = this.selectionList();
+    if (!selected.length) {
+      this.ui.toast('SELECT UNITS TO FOCUS', 1100);
+      return;
+    }
+    const center = centroid(selected);
+    const targetZoom = Math.min(3.2, Math.max(this.camera.zoom, selected.length <= 4 ? 2.5 : 2.0));
+    this.camera.flyTo(center.x, center.y, targetZoom);
+    this.ui.toast(`FOCUS  •  ${selected.length} ${selected.length === 1 ? 'SOLDIER' : 'SOLDIERS'}`, 900);
+    haptic(11);
+  }
+
+  openQuickMenu(sx: number, sy: number): boolean {
+    if (this.state !== 'playing') return false;
+    const pos = this.camera.screenToWorld(sx, sy);
+    const unit = this.pickUnit(pos, undefined, 8);
+    if (!unit) return false;
+
+    this.hovered = unit;
+    const hp = `${Math.ceil(unit.hp)}/${unit.maxHp} HP`;
+    const team = unit.team === 'blue' ? 'BLUE COMPANY' : 'RED BANNER';
+    const actions: QuickAction[] = [];
+    const isSelected = this.selection.has(unit);
+
+    if (unit.team === 'blue') {
+      actions.push({
+        label: isSelected ? 'DESELECT' : 'SELECT',
+        hint: isSelected ? 'Remove from the group' : 'Take command of this soldier',
+        tone: 'select',
+        onPick: () => {
+          if (this.selection.has(unit)) this.toggleSelection(unit);
+          else this.selectUnits([unit], false);
+          this.audio.play('select');
+          haptic(7);
+          this.ui.pulseAt(sx, sy, 'select');
+        },
+      });
+      actions.push({
+        label: 'HOLD POSITION',
+        hint: 'Stand firm and hold this ground',
+        tone: 'hold',
+        onPick: () => {
+          if (!this.selection.has(unit)) this.selectUnits([unit], false);
+          for (const u of this.selectionList()) {
+            u.order = 'hold';
+            u.dest = null;
+            u.target = null;
+          }
+          this.ui.toast('HOLDING POSITION', 1200);
+          this.audio.play('command');
+          haptic(9);
+        },
+      });
+      actions.push({
+        label: 'CENTER CAMERA',
+        hint: 'Bring this soldier into view',
+        tone: 'focus',
+        onPick: () => {
+          this.camera.flyTo(unit.x, unit.y, Math.max(this.camera.zoom, 2.2));
+          haptic(8);
+        },
+      });
+    } else {
+      actions.push({
+        label: 'ATTACK',
+        hint: this.selectionList().length ? 'Send the selected troops in' : 'Select troops first',
+        tone: 'attack',
+        onPick: () => {
+          if (!this.selectionList().length) {
+            this.ui.toast('SELECT YOUR TROOPS FIRST', 1200);
+            return;
+          }
+          this.orderAttack(unit);
+          this.ui.pulseAt(sx, sy, 'attack');
+          haptic(12);
+        },
+      });
+      actions.push({
+        label: 'CENTER CAMERA',
+        hint: 'Watch this enemy closely',
+        tone: 'focus',
+        onPick: () => {
+          this.camera.flyTo(unit.x, unit.y, Math.max(this.camera.zoom, 2.2));
+          haptic(8);
+        },
+      });
+    }
+
+    this.ui.showQuickMenu({
+      x: sx,
+      y: sy,
+      title: unit.stats.name.toUpperCase(),
+      subtitle: `${team}  •  ${hp}`,
+      tone: unit.team,
+      actions,
+    });
+    return true;
+  }
+
+  closeQuickMenu(): void {
+    this.ui.hideQuickMenu();
+    this.hovered = null;
   }
 
   toggleHold(): void {
@@ -451,6 +656,7 @@ export class Game {
     }
     this.ui.toast(allHolding ? 'HOLD RELEASED' : 'HOLDING POSITION', 1400);
     this.audio.play('command');
+    haptic(8);
   }
 
   centerOnArmy(): void {
@@ -459,117 +665,7 @@ export class Game {
     const list = focus.length ? focus : this.units.filter((u) => u.alive && u.team === 'blue');
     if (!list.length) return;
     const c = centroid(list);
-    this.camera.glideTo(c.x, c.y, Math.max(1.9, Math.min(3, this.camera.zoom)));
-  }
-
-  focusSelection(point?: Vec): void {
-    if (this.state !== 'playing') return;
-    const selected = this.selectionList();
-    if (selected.length) {
-      const c = centroid(selected);
-      this.camera.glideTo(c.x, c.y, Math.max(1.9, Math.min(3.1, this.camera.zoom)));
-      haptic(8);
-    } else if (point) {
-      this.camera.glideTo(point.x, point.y, Math.max(1.9, this.camera.zoom));
-      haptic(8);
-    } else {
-      this.ui.toast('NO UNITS SELECTED', 1200);
-    }
-  }
-
-  setFormation(mode: FormationMode): void {
-    if (this.state !== 'playing') return;
-    this.formationMode = mode;
-    const selected = this.selectionList();
-    const label = mode === 'shield' ? 'SHIELD WALL' : mode.toUpperCase();
-    if (selected.length) {
-      const engaged = selected.some((u) => u.target && u.target.alive);
-      if (!engaged) this.reformSelection(selected);
-      this.ui.toast(engaged ? `${label} SET — REFORMS ON NEXT MOVE` : `${label} FORMATION`, 1600);
-    } else {
-      this.ui.toast(`${label} FORMATION SELECTED`, 1300);
-    }
-    this.audio.play('select');
-    haptic(8);
-  }
-
-  private reformSelection(selected: Unit[]): void {
-    const moving = selected.every((u) => u.dest);
-    const anchor = moving ? centroid(selected.map((u) => u.dest!)) : centroid(selected);
-    const center = centroid(selected);
-    const plan = planFormation(selected.length, anchor, center, this.world, this.formationMode);
-    const pairs = assignSlots(selected, plan.slots);
-    for (const { unit, slot } of pairs) {
-      unit.dest = { x: slot.x, y: slot.y };
-      unit.order = 'move';
-      unit.target = null;
-    }
-    this.markers.push({ kind: 'move', x: anchor.x, y: anchor.y, age: 0, duration: 0.55, slots: plan.slots });
-  }
-
-  setBoxSelect(on: boolean, announce = true): void {
-    if (this.boxSelect === on) return;
-    this.boxSelect = on;
-    if (!on) this.selectionBox = null;
-    if (announce) {
-      this.ui.toast(on ? 'BOX SELECT — DRAG ON THE FIELD' : 'BOX SELECT OFF', 1800);
-      haptic(8);
-    }
-  }
-
-  toggleBoxSelect(): void {
-    if (this.state !== 'playing') return;
-    this.setBoxSelect(!this.boxSelect);
-    this.audio.play('select');
-  }
-
-  attackUnit(target: Unit): void {
-    if (this.state !== 'playing' || !target.alive || target.team !== 'red') return;
-    const selected = this.selectionList();
-    if (!selected.length) {
-      this.ui.toast('SELECT UNITS TO ATTACK', 1300);
-      return;
-    }
-    for (const u of selected) {
-      u.target = target;
-      u.dest = null;
-      u.order = 'attack';
-    }
-    this.markers.push({ kind: 'attack', x: target.x, y: target.y, age: 0, duration: 0.8, target });
-    this.audio.play('command');
-    haptic(12);
-  }
-
-  quickAction(action: QuickAction, unit: Unit): void {
-    if (this.state !== 'playing') return;
-    switch (action) {
-      case 'select':
-        if (unit.team === 'blue') {
-          this.selectUnits([unit], false);
-          this.pulseSelection();
-          this.audio.play('select');
-        }
-        break;
-      case 'selectAll':
-        this.selectAllArmy();
-        break;
-      case 'hold':
-        if (unit.team === 'blue' && !this.selection.has(unit)) this.selectUnits([unit], false);
-        this.toggleHold();
-        break;
-      case 'focus':
-        if (unit.team === 'blue' && !this.selection.has(unit)) this.selectUnits([unit], false);
-        this.focusSelection();
-        break;
-      case 'attack':
-        this.attackUnit(unit);
-        break;
-      case 'center':
-        this.camera.glideTo(unit.x, unit.y, Math.max(2, this.camera.zoom));
-        break;
-    }
-    this.ui.hideQuickMenu();
-    haptic(10);
+    this.camera.centerOn(c.x, c.y);
   }
 
   storeGroup(n: number): void {
@@ -846,9 +942,11 @@ export class Game {
     this.overlayShown = false;
     this.endStats = { time: this.time, survivors, kills: this.kills };
     this.audio.play(state === 'won' ? 'victory' : 'defeat');
+    this.closeQuickMenu();
     this.input.clearKeys();
     this.clearSelection();
     this.selectionBox = null;
+    haptic(state === 'won' ? 30 : 22);
     if (state === 'won') this.ui.toast('THE RED BANNER HAS FALLEN', 3000);
     else this.ui.toast('THE BLUE COMPANY IS BROKEN', 3000);
   }

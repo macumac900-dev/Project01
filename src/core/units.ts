@@ -32,6 +32,7 @@ export class Unit {
   squadId = -1;
 
   selected = false;
+  selectT = 0;
   alive = true;
   deathT = 0;
   cooldown = 0;
@@ -111,6 +112,7 @@ export class Unit {
     this.scanTimer -= dt;
     this.hitTimer = Math.max(0, this.hitTimer - dt);
     this.alertT = Math.max(0, this.alertT - dt);
+    this.selectT = Math.max(0, this.selectT - dt * 2.6);
     this.idleFacingTimer -= dt;
 
     if (this.idleFacingTimer <= 0 && !this.moving && !this.target && this.attackT <= 0) {

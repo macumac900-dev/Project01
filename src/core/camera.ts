@@ -1,6 +1,17 @@
 import type { Vec } from './types';
 import type { World } from './terrain';
 
+interface Glide {
+  fromX: number;
+  fromY: number;
+  fromZoom: number;
+  toX: number;
+  toY: number;
+  toZoom: number;
+  t: number;
+  duration: number;
+}
+
 export class Camera {
   x: number;
   y: number;
@@ -18,6 +29,10 @@ export class Camera {
   private vx = 0;
   private vy = 0;
   private anchor: { sx: number; sy: number; wx: number; wy: number } | null = null;
+  private glide: Glide | null = null;
+  private pinchActive = false;
+  private pinchStartZoom = 1;
+  private pinchWorld = { x: 0, y: 0 };
 
   constructor(world: World) {
     this.world = world;
@@ -40,6 +55,8 @@ export class Camera {
   }
 
   setZoom(z: number): void {
+    this.glide = null;
+    this.pinchActive = false;
     this.zoom = z;
     this.targetZoom = z;
     this.anchor = null;
@@ -61,9 +78,75 @@ export class Camera {
   }
 
   zoomBy(delta: number, sx: number, sy: number): void {
+    this.glide = null;
+    this.pinchActive = false;
     const before = this.screenToWorld(sx, sy);
     this.targetZoom = Math.max(this.minZoom, Math.min(this.maxZoom, this.targetZoom * Math.exp(-delta * 0.0013)));
     this.anchor = { sx, sy, wx: before.x, wy: before.y };
+  }
+
+  /** Smoothly glide the camera to a point, used for focus actions. */
+  glideTo(x: number, y: number, zoom = this.targetZoom): void {
+    const z = Math.max(this.minZoom, Math.min(this.maxZoom, zoom));
+    const target = this.clampPoint(x, y, z);
+    this.glide = {
+      fromX: this.x,
+      fromY: this.y,
+      fromZoom: this.zoom,
+      toX: target.x,
+      toY: target.y,
+      toZoom: z,
+      t: 0,
+      duration: 0.34,
+    };
+    this.targetZoom = z;
+    this.anchor = null;
+    this.pinchActive = false;
+    this.vx = 0;
+    this.vy = 0;
+  }
+
+  /** Stop keyboard, flick, glide, and pinch motion immediately. */
+  stopMotion(): void {
+    this.vx = 0;
+    this.vy = 0;
+    this.glide = null;
+    this.pinchActive = false;
+    this.anchor = null;
+  }
+
+  /** Give the camera touch-flick momentum in world units per second. */
+  flick(vx: number, vy: number): void {
+    const speed = Math.hypot(vx, vy);
+    const max = 2400;
+    if (speed > max) {
+      vx = (vx / speed) * max;
+      vy = (vy / speed) * max;
+    }
+    this.vx = vx;
+    this.vy = vy;
+  }
+
+  beginPinch(midX: number, midY: number): void {
+    this.glide = null;
+    this.vx = 0;
+    this.vy = 0;
+    this.anchor = null;
+    this.pinchActive = true;
+    this.pinchStartZoom = this.zoom;
+    this.pinchWorld = this.screenToWorld(midX, midY);
+  }
+
+  updatePinch(scale: number, midX: number, midY: number): void {
+    if (!this.pinchActive) return;
+    this.targetZoom = Math.max(this.minZoom, Math.min(this.maxZoom, this.pinchStartZoom * scale));
+    // Keep the world point that began under the fingers pinned to the current
+    // finger midpoint, so pinching and moving two fingers pans at the same time.
+    this.anchor = { sx: midX, sy: midY, wx: this.pinchWorld.x, wy: this.pinchWorld.y };
+  }
+
+  endPinch(): void {
+    this.pinchActive = false;
   }
 
   addShake(amount: number): void {
@@ -71,6 +154,8 @@ export class Camera {
   }
 
   centerOn(x: number, y: number): void {
+    this.glide = null;
+    this.pinchActive = false;
     this.x = x;
     this.y = y;
     this.vx = 0;
@@ -80,6 +165,7 @@ export class Camera {
   }
 
   pan(dx: number, dy: number): void {
+    this.glide = null;
     this.x += dx;
     this.y += dy;
     this.anchor = null;
@@ -87,20 +173,42 @@ export class Camera {
   }
 
   update(dt: number, keys: Set<string>, edge: { x: number; y: number } | null): void {
-    // Smooth zoom around the cursor.
-    if (Math.abs(this.targetZoom - this.zoom) > 0.0005) {
-      this.zoom += (this.targetZoom - this.zoom) * Math.min(1, dt * 15);
-      if (this.anchor) {
-        this.x = this.anchor.wx - (this.anchor.sx - this.screenW / 2) / this.zoom;
-        this.y = this.anchor.wy - (this.anchor.sy - this.screenH / 2) / this.zoom;
-      }
-      if (Math.abs(this.targetZoom - this.zoom) < 0.002) {
-        this.zoom = this.targetZoom;
-        this.anchor = null;
-      }
+    // Focus glide owns the camera until it finishes or is cancelled by input.
+    if (this.glide) {
+      const g = this.glide;
+      g.t += dt;
+      const p = Math.min(1, g.t / g.duration);
+      const e = 1 - Math.pow(1 - p, 3);
+      this.x = g.fromX + (g.toX - g.fromX) * e;
+      this.y = g.fromY + (g.toY - g.fromY) * e;
+      this.zoom = g.fromZoom + (g.toZoom - g.fromZoom) * e;
+      this.targetZoom = this.zoom;
+      this.anchor = null;
+      this.vx = 0;
+      this.vy = 0;
+      if (p >= 1) this.glide = null;
+      this.clamp();
+      this.updateShake(dt);
+      return;
+    }
+
+    // Smooth zoom around the cursor. Pinching reacts a little faster so the
+    // field stays glued to the fingers, while still easing to a stop.
+    const zooming = Math.abs(this.targetZoom - this.zoom) > 0.0005;
+    if (zooming) {
+      const rate = this.pinchActive ? 24 : 15;
+      this.zoom += (this.targetZoom - this.zoom) * Math.min(1, dt * rate);
+      if (Math.abs(this.targetZoom - this.zoom) < 0.002) this.zoom = this.targetZoom;
     } else {
       this.zoom = this.targetZoom;
-      this.anchor = null;
+    }
+
+    // The anchor keeps a world point pinned under the fingers (or the cursor).
+    // It also lets a two-finger drag pan even while the pinch scale is 1:1.
+    if (this.anchor) {
+      this.x = this.anchor.wx - (this.anchor.sx - this.screenW / 2) / this.zoom;
+      this.y = this.anchor.wy - (this.anchor.sy - this.screenH / 2) / this.zoom;
+      if (!zooming || Math.abs(this.targetZoom - this.zoom) < 0.0005) this.anchor = null;
     }
 
     let ix = 0;
@@ -142,11 +250,26 @@ export class Camera {
     this.y += this.vy * dt;
     this.clamp();
 
+    this.updateShake(dt);
+  }
+
+  private updateShake(dt: number): void {
     this.shake *= Math.exp(-dt * 9);
     if (this.shake < 0.05) this.shake = 0;
     const s = this.shake / this.zoom;
     this.renderX = this.x + (Math.random() * 2 - 1) * s;
     this.renderY = this.y + (Math.random() * 2 - 1) * s;
+  }
+
+  private clampPoint(x: number, y: number, zoom: number): { x: number; y: number } {
+    const hw = this.screenW / (2 * zoom);
+    const hh = this.screenH / (2 * zoom);
+    const { width, height } = this.world;
+    if (hw * 2 >= width) x = width / 2;
+    else x = Math.max(hw, Math.min(width - hw, x));
+    if (hh * 2 >= height) y = height / 2;
+    else y = Math.max(hh, Math.min(height - hh, y));
+    return { x, y };
   }
 
   clamp(): void {

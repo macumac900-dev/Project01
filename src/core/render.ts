@@ -1,6 +1,6 @@
 import type { Camera } from './camera';
 import type { Decor, World } from './terrain';
-import { SPRITE_CX, SPRITE_FEET, SPRITE_W, type SpriteAssets } from './sprites';
+import { SPRITE_CX, SPRITE_FEET, SPRITE_H, SPRITE_W, type SpriteAssets } from './sprites';
 import { TEAM_PALETTE, type Team, type UnitKind, type Vec } from './types';
 import type { Unit } from './units';
 
@@ -112,6 +112,18 @@ export class Renderer {
     this.canvas.height = Math.max(1, Math.floor(h * this.dpr));
     this.canvas.style.width = `${w}px`;
     this.canvas.style.height = `${h}px`;
+  }
+
+  /** Small crisp portrait used by the mobile unit cards. */
+  unitThumb(team: Team, kind: UnitKind): HTMLCanvasElement {
+    const src = this.assets.units[team][kind].frames[0];
+    const c = document.createElement('canvas');
+    c.width = 34;
+    c.height = 34;
+    const ctx = c.getContext('2d')!;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(src, 0, 0, SPRITE_W, SPRITE_H, 3, 2, SPRITE_W, SPRITE_H);
+    return c;
   }
 
   render(scene: RenderScene): void {
@@ -299,17 +311,34 @@ export class Renderer {
   private drawSelectionRing(u: Unit, time: number): void {
     const ctx = this.ctx;
     const pulse = 0.62 + Math.sin(time * 4 + u.id) * 0.12;
+    const rx = u.kind === 'knight' ? 9.5 : 7.6;
+    const ry = u.kind === 'knight' ? 4.1 : 3.8;
+    const flash = u.selectT;
     ctx.save();
+    // Soft ground glow keeps selected troops readable even in a crowded melee.
+    ctx.fillStyle = `rgba(168, 239, 115, ${0.07 + flash * 0.16})`;
+    ctx.beginPath();
+    ctx.ellipse(u.x, u.y - 0.5, rx + 1.6, ry + 1.1, 0, 0, Math.PI * 2);
+    ctx.fill();
     ctx.strokeStyle = `rgba(184, 255, 130, ${pulse})`;
     ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.ellipse(u.x, u.y - 0.5, u.kind === 'knight' ? 9.5 : 7.6, 3.8, 0, 0, Math.PI * 2);
+    ctx.ellipse(u.x, u.y - 0.5, rx, ry, 0, 0, Math.PI * 2);
     ctx.stroke();
     ctx.strokeStyle = 'rgba(30, 50, 22, 0.55)';
     ctx.lineWidth = 0.8;
     ctx.beginPath();
-    ctx.ellipse(u.x, u.y + 0.8, u.kind === 'knight' ? 10.5 : 8.6, 4.4, 0, 0, Math.PI * 2);
+    ctx.ellipse(u.x, u.y + 0.8, rx + 1, ry + 0.6, 0, 0, Math.PI * 2);
     ctx.stroke();
+    if (flash > 0.01) {
+      const grow = (1 - flash) * 7;
+      ctx.globalAlpha = flash * 0.9;
+      ctx.strokeStyle = '#fff3b8';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.ellipse(u.x, u.y - 0.5, rx + grow, ry + grow * 0.5, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
     ctx.restore();
   }
 

@@ -1,25 +1,46 @@
 import type { World } from './terrain';
 import type { Vec } from './types';
 
+export type FormationMode = 'line' | 'shield' | 'loose';
+
 export interface FormationPlan {
   slots: Vec[];
   dir: Vec;
 }
 
 /** Build a block formation facing a direction, with the click point at its centre. */
-export function planFormation(count: number, point: Vec, groupCenter: Vec, world: World): FormationPlan {
+export function planFormation(
+  count: number,
+  point: Vec,
+  groupCenter: Vec,
+  world: World,
+  mode: FormationMode = 'line',
+): FormationPlan {
   let dir: Vec = { x: point.x - groupCenter.x, y: point.y - groupCenter.y };
   const len = Math.hypot(dir.x, dir.y);
   if (len < 3) dir = { x: 1, y: 0 };
   else dir = { x: dir.x / len, y: dir.y / len };
   const perp = { x: -dir.y, y: dir.x };
 
-  let cols = Math.ceil(Math.sqrt(Math.max(1, count)));
+  let cols: number;
+  let spacingX: number;
+  let spacingY: number;
+  if (mode === 'shield') {
+    cols = Math.ceil(Math.sqrt(Math.max(1, count)));
+    spacingX = 23;
+    spacingY = 21;
+  } else if (mode === 'loose') {
+    cols = Math.ceil(Math.sqrt(Math.max(1, count) * 1.5));
+    spacingX = 38;
+    spacingY = 35;
+  } else {
+    cols = Math.ceil(Math.sqrt(Math.max(1, count) * 3.2));
+    spacingX = 26;
+    spacingY = 27;
+  }
   cols = Math.max(1, Math.min(8, cols));
   if (count <= 3) cols = count;
   const rows = Math.ceil(count / cols);
-  const spacingX = 26;
-  const spacingY = 27;
 
   const slots: Vec[] = [];
   for (let r = 0; r < rows && slots.length < count; r++) {

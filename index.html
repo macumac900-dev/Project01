@@ -59,6 +59,37 @@
           <span id="selText">NO UNITS SELECTED</span>
         </section>
 
+        <div class="mobile-rail" id="mobileRail" aria-label="Touch orders">
+          <button id="boxBtn" class="rail-btn" type="button" aria-pressed="false">
+            <span class="rail-glyph glyph-box"></span><span class="rail-label">BOX</span>
+          </button>
+          <button id="holdBtn" class="rail-btn" type="button" aria-pressed="false">
+            <span class="rail-glyph glyph-hold"></span><span class="rail-label">HOLD</span>
+          </button>
+          <button id="focusBtn" class="rail-btn" type="button">
+            <span class="rail-glyph glyph-focus"></span><span class="rail-label">FOCUS</span>
+          </button>
+        </div>
+
+        <section class="mobile-bottom" id="mobileBottom" aria-label="Army command bar">
+          <div class="formation-bar" id="formationBar" aria-label="Formation">
+            <span class="formation-label">FORMATION</span>
+            <div class="formation-buttons">
+              <button class="form-btn" data-formation="line" type="button">LINE</button>
+              <button class="form-btn" data-formation="shield" type="button">SHIELD WALL</button>
+              <button class="form-btn" data-formation="loose" type="button">LOOSE</button>
+            </div>
+          </div>
+          <div class="unit-bar">
+            <button id="selectAllBtn" class="bar-all" type="button" aria-label="Select all units">
+              <span>ALL</span><small id="allCount">16</small>
+            </button>
+            <div class="unit-bar-scroll" id="unitCards" aria-label="Army units"></div>
+          </div>
+        </section>
+
+        <div id="quickMenu" class="quick-menu" hidden></div>
+
         <section class="panel controls-panel">
           <div class="controls-title">FIELD ORDERS</div>
           <div class="control-row"><kbd>LMB</kbd><span>Select / drag box</span></div>

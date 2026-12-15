@@ -38,6 +38,26 @@ Select with the mouse, march in formation, and wipe out every enemy to take the 
 | `1`–`5` | Recall a control group |
 | `R` | Restart after victory or defeat |
 
+### Touch controls
+
+| Input | Action |
+| --- | --- |
+| Tap a soldier | Select it |
+| Double-tap a soldier or empty ground | Centre the camera on your selection |
+| Drag one finger | Pan the camera (with momentum) |
+| Pinch | Zoom in and out around your fingers |
+| Tap empty ground | March the selected troops there |
+| Tap an enemy | Attack it with the selected troops |
+| Long-press a soldier | Open its quick action menu |
+| `BOX` then drag | Draw a selection box; auto-disables after use |
+| Unit cards | Tap to add or remove a soldier from the selection |
+| `ALL` | Select the whole army |
+| `LINE` / `SHIELD WALL` / `LOOSE` | Change the movement formation |
+| `HOLD` / `FOCUS` | Hold position / centre on the selection |
+
+The bottom command bar and side rail are sized for thumbs, and haptics fire on
+supported devices when you select troops or issue orders.
+
 ### Run
 
 ```bash

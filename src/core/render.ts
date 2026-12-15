@@ -44,6 +44,8 @@ export interface OrderMarker {
   duration: number;
   slots?: Vec[];
   target?: Unit;
+  /** Brief order lines from each responding soldier to the new objective. */
+  paths?: Array<{ x1: number; y1: number; x2: number; y2: number }>;
 }
 
 export interface SelectionBox {
@@ -303,22 +305,22 @@ export class Renderer {
 
   private drawSelectionRing(u: Unit, time: number): void {
     const ctx = this.ctx;
-    const pulse = 0.58 + Math.sin(time * 4 + u.id) * 0.16;
+    const pulse = 0.62 + Math.sin(time * 4 + u.id) * 0.18;
     const rx = u.kind === 'knight' ? 9.8 : 7.8;
     const ry = rx * 0.42;
     ctx.save();
     // Soft glow under the feet makes selected troops obvious without hiding art.
-    ctx.fillStyle = `rgba(132, 235, 96, ${0.1 + pulse * 0.06})`;
+    ctx.fillStyle = `rgba(132, 235, 96, ${0.09 + pulse * 0.06})`;
     ctx.beginPath();
     ctx.ellipse(u.x, u.y - 0.4, rx + 2.2, ry + 1.1, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = `rgba(168, 255, 120, ${pulse * 0.38})`;
+    ctx.strokeStyle = `rgba(168, 255, 120, ${pulse * 0.34})`;
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.ellipse(u.x, u.y - 0.4, rx + 1.4, ry + 0.8, 0, 0, Math.PI * 2);
+    ctx.ellipse(u.x, u.y - 0.4, rx + 1.3, ry + 0.75, 0, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.strokeStyle = `rgba(214, 255, 176, ${pulse})`;
-    ctx.lineWidth = 1.35;
+    ctx.strokeStyle = `rgba(228, 255, 196, ${Math.min(1, pulse + 0.1)})`;
+    ctx.lineWidth = 1.4;
     ctx.beginPath();
     ctx.ellipse(u.x, u.y - 0.5, rx, ry, 0, 0, Math.PI * 2);
     ctx.stroke();
@@ -327,6 +329,20 @@ export class Renderer {
     ctx.beginPath();
     ctx.ellipse(u.x, u.y + 0.8, rx + 1.1, ry + 0.6, 0, 0, Math.PI * 2);
     ctx.stroke();
+
+    // Acknowledgement flash: a gold ripple confirms the order was accepted.
+    if (u.ackT > 0) {
+      const a = Math.min(1, u.ackT / 0.5);
+      ctx.globalAlpha = a;
+      ctx.strokeStyle = 'rgba(240, 208, 116, 0.95)';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.ellipse(u.x, u.y - 0.4, rx + 2 + (1 - a) * 7, (rx + 2 + (1 - a) * 7) * 0.42, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#ffe9ae';
+      ctx.fillRect(Math.round(u.x) - 1, Math.round(u.y - (u.kind === 'knight' ? 31 : 28)) - 1, 2, 2);
+      ctx.globalAlpha = 1;
+    }
     ctx.restore();
   }
 
@@ -419,6 +435,27 @@ export class Renderer {
     for (const m of scene.markers) {
       const p = Math.min(1, m.age / m.duration);
       const fade = 1 - p;
+      if (m.paths && m.age < 0.62) {
+        const pathFade = 1 - m.age / 0.62;
+        ctx.save();
+        ctx.globalAlpha = pathFade * 0.68;
+        ctx.strokeStyle = m.kind === 'attack' ? '#ff8b7e' : '#a8ef73';
+        ctx.lineWidth = 0.9;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        for (const path of m.paths) {
+          ctx.moveTo(path.x1, path.y1);
+          ctx.lineTo(path.x2, path.y2);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+        for (const path of m.paths) {
+          ctx.globalAlpha = pathFade * 0.9;
+          ctx.fillStyle = m.kind === 'attack' ? '#ffb4aa' : '#dcffbc';
+          ctx.fillRect(Math.round(path.x1) - 1, Math.round(path.y1) - 1, 2, 2);
+        }
+        ctx.restore();
+      }
       if (m.kind === 'move') {
         if (m.slots && m.age < 0.45) {
           ctx.fillStyle = `rgba(168, 239, 115, ${0.55 * (1 - m.age / 0.45)})`;
@@ -523,12 +560,25 @@ export class Renderer {
     const y = Math.min(box.ay, box.by);
     const w = Math.abs(box.bx - box.ax);
     const h = Math.abs(box.by - box.ay);
-    ctx.fillStyle = 'rgba(168, 239, 115, 0.07)';
+    ctx.fillStyle = 'rgba(168, 239, 115, 0.09)';
     ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = 'rgba(190, 255, 145, 0.9)';
+    ctx.strokeStyle = 'rgba(190, 255, 145, 0.95)';
     ctx.lineWidth = 1;
+    ctx.setLineDash([5, 4]);
     ctx.strokeRect(Math.round(x) + 0.5, Math.round(y) + 0.5, Math.round(w), Math.round(h));
-    ctx.strokeStyle = 'rgba(168, 239, 115, 0.3)';
-    ctx.strokeRect(Math.round(x) + 2.5, Math.round(y) + 2.5, Math.round(w) - 4, Math.round(h) - 4);
+    ctx.setLineDash([]);
+    ctx.strokeStyle = 'rgba(168, 239, 115, 0.26)';
+    ctx.strokeRect(Math.round(x) + 3.5, Math.round(y) + 3.5, Math.round(w) - 6, Math.round(h) - 6);
+
+    // Bright corner brackets make the selection rectangle feel precise.
+    const tick = Math.min(14, Math.max(6, Math.min(w, h) * 0.2));
+    ctx.strokeStyle = 'rgba(224, 255, 190, 0.95)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x, y + tick); ctx.lineTo(x, y); ctx.lineTo(x + tick, y);
+    ctx.moveTo(x + w - tick, y); ctx.lineTo(x + w, y); ctx.lineTo(x + w, y + tick);
+    ctx.moveTo(x + w, y + h - tick); ctx.lineTo(x + w, y + h); ctx.lineTo(x + w - tick, y + h);
+    ctx.moveTo(x + tick, y + h); ctx.lineTo(x, y + h); ctx.lineTo(x, y + h - tick);
+    ctx.stroke();
   }
 }

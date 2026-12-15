@@ -49,6 +49,8 @@ export interface UiHandlers {
   onFormation: (style: FormationStyle) => void;
   onToggleBoxSelect: () => void;
   onToggleHold: () => void;
+  onSelectAll: () => void;
+  onClearSelection: () => void;
   onQuickMenuClose: () => void;
   getUnitIcon: (kind: UnitKind) => HTMLCanvasElement;
 }
@@ -56,6 +58,7 @@ export interface UiHandlers {
 interface CardRef {
   root: HTMLButtonElement;
   hp: HTMLElement;
+  hpText: HTMLElement;
   unit: Unit;
 }
 
@@ -93,6 +96,11 @@ export class UI {
   private unitRail = byId('unitRail');
   private railCount = byId('railCount');
   private railHint = byId('railHint');
+  private railSummary = byId('railSummary');
+  private selectAllBtn = byId<HTMLButtonElement>('selectAllBtn');
+  private clearSelBtn = byId<HTMLButtonElement>('clearSelBtn');
+  private boxCount = byId('boxCount');
+  private boxCountValue = this.boxCount.querySelector('b') as HTMLElement;
   private boxBtn = byId<HTMLButtonElement>('boxSelectBtn');
   private holdBtn = byId<HTMLButtonElement>('holdBtn');
   private quickMenu = byId('quickMenu');
@@ -142,6 +150,15 @@ export class UI {
     this.holdBtn.addEventListener('click', () => {
       this.hideQuickMenu();
       handlers.onToggleHold();
+    });
+    this.selectAllBtn.addEventListener('click', () => {
+      this.hideQuickMenu();
+      handlers.onSelectAll();
+      haptic(7);
+    });
+    this.clearSelBtn.addEventListener('click', () => {
+      this.hideQuickMenu();
+      handlers.onClearSelection();
     });
     byId<HTMLButtonElement>('quickMenuClose').addEventListener('click', () => handlers.onQuickMenuClose());
 
@@ -238,8 +255,11 @@ export class UI {
   private syncMobileBar(model: HudModel): void {
     if (!document.body.classList.contains('touch')) return;
 
-    const living = model.units.filter((u) => u.alive && u.team === 'blue').sort((a, b) => a.id - b.id);
-    const key = living.map((u) => u.id).join(',');
+    const kindOrder: Record<UnitKind, number> = { knight: 0, spear: 1, militia: 2 };
+    const living = model.units
+      .filter((u) => u.alive && u.team === 'blue')
+      .sort((a, b) => kindOrder[a.kind] - kindOrder[b.kind] || a.id - b.id);
+    const key = living.map((u) => `${u.id}:${u.kind}`).join(',');
     if (key !== this.rosterKey) {
       const scroll = this.unitRail.scrollLeft;
       this.rosterKey = key;
@@ -250,23 +270,39 @@ export class UI {
     }
 
     let selected = 0;
+    const counts: Partial<Record<UnitKind, number>> = {};
     for (const unit of living) {
       const card = this.cards.get(unit.id);
       if (!card) continue;
       const isSelected = model.selection.has(unit);
-      if (isSelected) selected++;
+      if (isSelected) {
+        selected++;
+        counts[unit.kind] = (counts[unit.kind] ?? 0) + 1;
+      }
       if (card.root.classList.contains('is-selected') !== isSelected) {
         card.root.classList.toggle('is-selected', isSelected);
         card.root.setAttribute('aria-pressed', String(isSelected));
       }
       const frac = Math.max(0, Math.min(1, unit.hpFrac));
       card.hp.style.transform = `scaleX(${frac.toFixed(3)})`;
+      const hpLabel = `${Math.ceil(unit.hp)}`;
+      if (card.hpText.textContent !== hpLabel) card.hpText.textContent = hpLabel;
+      card.root.classList.toggle('is-hurt', frac < 0.45);
+      card.root.classList.toggle('is-critical', frac < 0.22);
     }
 
-    this.railCount.textContent = `${selected}/${living.length}`;
+    this.railCount.textContent = `${selected} / ${living.length}`;
+    const parts: string[] = [];
+    for (const kind of ['knight', 'spear', 'militia'] as UnitKind[]) {
+      const n = counts[kind];
+      if (n) parts.push(`${n} ${UNIT_STATS[kind].short}`);
+    }
+    this.railSummary.textContent = selected ? parts.join(' · ') : 'NO SELECTION';
     this.railHint.textContent = selected
-      ? 'TAP CARD TO TOGGLE · DOUBLE-TAP UNIT TO FOCUS'
-      : 'TAP A SOLDIER OR USE BOX SELECT';
+      ? 'TAP A CARD TO TOGGLE · DOUBLE-TAP THE FIELD TO FOCUS'
+      : 'TAP A SOLDIER · DRAG A BOX';
+    this.clearSelBtn.disabled = selected === 0;
+    this.selectAllBtn.disabled = living.length > 0 && selected === living.length;
 
     const selectionKey = [...model.selection]
       .map((u) => u.id)
@@ -274,7 +310,7 @@ export class UI {
       .join(',');
     if (selectionKey !== this.selectionKey) {
       this.selectionKey = selectionKey;
-      const first = [...model.selection][0];
+      const first = [...model.selection].sort((a, b) => a.id - b.id)[0];
       const card = first ? this.cards.get(first.id) : undefined;
       if (card) this.revealCard(card.root);
     }
@@ -303,7 +339,7 @@ export class UI {
     root.type = 'button';
     root.className = `unit-card kind-${unit.kind}`;
     root.dataset.unitId = String(unit.id);
-    root.setAttribute('aria-label', `${UNIT_STATS[unit.kind].name}, ${Math.ceil(unit.hp)} hit points`);
+    root.setAttribute('aria-label', `${UNIT_STATS[unit.kind].name}, ${Math.ceil(unit.hp)} of ${unit.maxHp} hit points`);
     root.setAttribute('aria-pressed', 'false');
 
     const icon = document.createElement('canvas');
@@ -316,17 +352,25 @@ export class UI {
       ctx.drawImage(this.handlers.getUnitIcon(unit.kind), 0, 0);
     }
 
-    const short = document.createElement('span');
-    short.className = 'uc-short';
-    short.textContent = UNIT_STATS[unit.kind].short;
+    const name = document.createElement('span');
+    name.className = 'uc-name';
+    name.textContent = UNIT_STATS[unit.kind].name.toUpperCase();
+
+    const hpText = document.createElement('span');
+    hpText.className = 'uc-hp-text';
+    hpText.textContent = String(Math.ceil(unit.hp));
 
     const hpWrap = document.createElement('span');
     hpWrap.className = 'uc-hp';
     const hp = document.createElement('i');
     hpWrap.append(hp);
 
-    root.append(icon, short, hpWrap);
-    this.cards.set(unit.id, { root, hp, unit });
+    const check = document.createElement('span');
+    check.className = 'uc-check';
+    check.textContent = '✓';
+
+    root.append(icon, name, hpText, hpWrap, check);
+    this.cards.set(unit.id, { root, hp, hpText, unit });
     return root;
   }
 
@@ -373,41 +417,79 @@ export class UI {
     const sx = w / this.world.width;
     const sy = h / this.world.height;
 
-    // Unit blips.
+    // Faint grid keeps the tiny map readable without adding noise.
+    ctx.strokeStyle = 'rgba(8, 14, 8, 0.18)';
+    ctx.lineWidth = 1;
+    for (let i = 1; i < 8; i++) {
+      const gx = Math.round((w / 8) * i) + 0.5;
+      const gy = Math.round((h / 6) * i) + 0.5;
+      if (i < 6) {
+        ctx.beginPath();
+        ctx.moveTo(gx, 0);
+        ctx.lineTo(gx, h);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(0, gy);
+        ctx.lineTo(w, gy);
+        ctx.stroke();
+      }
+    }
+
+    // Army blips: selected troops read as gold sparks.
     for (const u of model.units) {
       if (!u.alive) continue;
       const x = Math.round(u.x * sx);
       const y = Math.round(u.y * sy);
+      const size = u.kind === 'knight' ? 3 : 2;
+      ctx.fillStyle = 'rgba(4, 8, 10, 0.55)';
+      ctx.fillRect(x - 1, y - 1, size + 2, size + 2);
       if (u.team === 'blue') {
-        ctx.fillStyle = u.selected ? '#d9ecff' : '#5f9cff';
-        ctx.fillRect(x - 1, y - 1, u.kind === 'knight' ? 3 : 2, u.kind === 'knight' ? 3 : 2);
+        ctx.fillStyle = u.selected ? '#ffe08a' : '#78b4ff';
+        if (u.selected) {
+          ctx.fillStyle = 'rgba(255, 224, 138, 0.22)';
+          ctx.fillRect(x - 2, y - 2, size + 4, size + 4);
+          ctx.fillStyle = '#ffe08a';
+        }
       } else {
-        ctx.fillStyle = '#ff5d52';
-        ctx.fillRect(x - 1, y - 1, u.kind === 'knight' ? 3 : 2, u.kind === 'knight' ? 3 : 2);
+        ctx.fillStyle = u.hp < u.maxHp * 0.4 ? '#ff8b80' : '#ff5d52';
       }
+      ctx.fillRect(x - 0.5, y - 0.5, size, size);
     }
 
     // Camera rectangle.
     const cam = model.camera;
-    const vw = cam.viewWidth * sx;
-    const vh = cam.viewHeight * sy;
+    const vw = Math.max(5, cam.viewWidth * sx);
+    const vh = Math.max(5, cam.viewHeight * sy);
     const cx = cam.x * sx - vw / 2;
     const cy = cam.y * sy - vh / 2;
-    ctx.strokeStyle = 'rgba(240, 232, 200, 0.9)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(Math.round(cx) + 0.5, Math.round(cy) + 0.5, Math.max(4, Math.round(vw)), Math.max(4, Math.round(vh)));
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
-    ctx.strokeRect(Math.round(cx) - 0.5, Math.round(cy) - 0.5, Math.round(vw) + 2, Math.round(vh) + 2);
+    const rx = Math.round(cx);
+    const ry = Math.round(cy);
+    const rw = Math.round(vw);
+    const rh = Math.round(vh);
 
-    // Gold corners.
-    ctx.fillStyle = 'rgba(233, 197, 104, 0.9)';
-    const r = { x: Math.round(cx), y: Math.round(cy), w: Math.round(vw), h: Math.round(vh) };
-    ctx.fillRect(r.x - 1, r.y - 1, 3, 1);
-    ctx.fillRect(r.x - 1, r.y - 1, 1, 3);
-    ctx.fillRect(r.x + r.w - 2, r.y - 1, 3, 1);
-    ctx.fillRect(r.x + r.w, r.y - 1, 1, 3);
-    ctx.fillRect(r.x - 1, r.y + r.h - 1, 3, 1);
-    ctx.fillRect(r.x - 1, r.y + r.h - 2, 1, 3);
+    ctx.fillStyle = 'rgba(240, 232, 200, 0.07)';
+    ctx.fillRect(rx, ry, rw, rh);
+    ctx.strokeStyle = 'rgba(8, 12, 16, 0.7)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(rx - 0.5, ry - 0.5, rw + 2, rh + 2);
+    ctx.strokeStyle = 'rgba(240, 232, 200, 0.92)';
+    ctx.strokeRect(rx + 0.5, ry + 0.5, rw, rh);
+
+    // Gold corner brackets.
+    const tick = Math.min(6, Math.max(3, Math.min(rw, rh) * 0.18));
+    ctx.strokeStyle = 'rgba(233, 197, 104, 0.95)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(rx, ry + tick); ctx.lineTo(rx, ry); ctx.lineTo(rx + tick, ry);
+    ctx.moveTo(rx + rw - tick, ry); ctx.lineTo(rx + rw, ry); ctx.lineTo(rx + rw, ry + tick);
+    ctx.moveTo(rx + rw, ry + rh - tick); ctx.lineTo(rx + rw, ry + rh); ctx.lineTo(rx + rw - tick, ry + rh);
+    ctx.moveTo(rx + tick, ry + rh); ctx.lineTo(rx, ry + rh); ctx.lineTo(rx, ry + rh - tick);
+    ctx.stroke();
+
+    // Inner border.
+    ctx.strokeStyle = 'rgba(4, 7, 10, 0.65)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(0.5, 0.5, w - 1, h - 1);
   }
 
   showQuickMenu(model: QuickMenuModel): void {
@@ -485,6 +567,18 @@ export class UI {
     if (this.quickMenu.hidden) return;
     this.quickMenu.hidden = true;
     this.quickMenu.classList.remove('open', 'below', 'side', 'armed');
+  }
+
+  setBoxCount(count: number, x: number, y: number): void {
+    this.boxCount.hidden = false;
+    this.boxCountValue.textContent = String(count);
+    this.boxCount.style.left = `${Math.round(x)}px`;
+    this.boxCount.style.top = `${Math.round(y)}px`;
+    this.boxCount.classList.toggle('empty', count === 0);
+  }
+
+  clearBoxCount(): void {
+    this.boxCount.hidden = true;
   }
 
   pulseAt(x: number, y: number, tone: 'select' | 'order' | 'attack'): void {

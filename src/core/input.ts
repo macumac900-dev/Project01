@@ -14,10 +14,10 @@ interface TouchPoint {
   startY: number;
 }
 
-const TAP_SLOP = 9;
-const LONG_PRESS_MS = 460;
-const DOUBLE_TAP_MS = 330;
-const DOUBLE_TAP_DIST = 36;
+const TAP_SLOP = 8;
+const LONG_PRESS_MS = 430;
+const DOUBLE_TAP_MS = 340;
+const DOUBLE_TAP_DIST = 42;
 
 export class Input {
   keys = new Set<string>();
@@ -236,6 +236,7 @@ export class Input {
       this.panning = false;
       this.clearTouches();
       this.game.setSelectionBox(null);
+      this.game.ui.clearBoxCount();
     });
   }
 
@@ -335,15 +336,13 @@ export class Input {
       if (travelled <= TAP_SLOP) return;
       this.cancelLongPress();
       this.touchMoved = true;
-      if (this.game.boxSelectMode) {
+      const worldStart = this.game.camera.screenToWorld(point.startX, point.startY);
+      const startedOnTroop = Boolean(this.game.pickUnit(worldStart, 'blue', 16));
+      // Starting a drag on one of your soldiers draws a selection box instead
+      // of panning, so selecting never yanks the camera by accident.
+      if (this.game.boxSelectMode || startedOnTroop) {
         this.touchMode = 'box';
-        this.game.setSelectionBox({
-          ax: point.startX,
-          ay: point.startY,
-          bx: p.x,
-          by: p.y,
-          active: true,
-        });
+        this.updateSelectionBox(point.startX, point.startY, p.x, p.y);
         haptic(5);
       } else {
         this.touchMode = 'pan';
@@ -353,13 +352,7 @@ export class Input {
     }
 
     if (this.touchMode === 'box') {
-      this.game.setSelectionBox({
-        ax: point.startX,
-        ay: point.startY,
-        bx: p.x,
-        by: p.y,
-        active: true,
-      });
+      this.updateSelectionBox(point.startX, point.startY, p.x, p.y);
       return;
     }
 
@@ -420,10 +413,12 @@ export class Input {
       }
       this.touchMode = 'idle';
       this.game.setSelectionBox(null);
+      this.game.ui.clearBoxCount();
       return;
     }
 
     if (this.touchMode === 'box') {
+      this.game.ui.clearBoxCount();
       const count = this.game.selectBox(point.startX, point.startY, p.x, p.y, false);
       this.game.setSelectionBox(null);
       if (count > 0) {
@@ -444,9 +439,16 @@ export class Input {
     this.touchMode = 'idle';
   }
 
+  private updateSelectionBox(ax: number, ay: number, bx: number, by: number): void {
+    this.game.setSelectionBox({ ax, ay, bx, by, active: true });
+    const count = this.game.countBoxUnits(ax, ay, bx, by);
+    this.game.ui.setBoxCount(count, (ax + bx) / 2, (ay + by) / 2);
+  }
+
   private beginPinch(): void {
     this.cancelLongPress();
     this.game.setSelectionBox(null);
+    this.game.ui.clearBoxCount();
     this.touchMode = 'pinch';
     this.touchMoved = true;
     this.suppressTap = true;
@@ -515,6 +517,7 @@ export class Input {
     this.cancelLongPress();
     this.touches.delete(id);
     this.game.setSelectionBox(null);
+    this.game.ui.clearBoxCount();
     if (!this.touches.size) {
       this.touchMode = 'idle';
       if (this.game.ui.isQuickMenuOpen()) {

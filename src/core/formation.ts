@@ -83,27 +83,31 @@ export function planFormation(
   return { slots, dir };
 }
 
-/** Greedy nearest-slot assignment keeps the formation from crossing itself. */
+/** Greedy globally-nearest slot assignment: no unit crosses the formation. */
 export function assignSlots<T extends { x: number; y: number }>(units: T[], slots: Vec[]): Array<{ unit: T; slot: Vec }> {
-  const remaining = slots.slice();
+  const remainingUnits = units.slice();
+  const remainingSlots = slots.slice();
   const result: Array<{ unit: T; slot: Vec }> = [];
-  const sortedUnits = units
-    .slice()
-    .sort((a, b) => Math.hypot(a.x - slots[0].x, a.y - slots[0].y) - Math.hypot(b.x - slots[0].x, b.y - slots[0].y));
 
-  for (const unit of sortedUnits) {
-    let bestIndex = 0;
+  while (remainingUnits.length && remainingSlots.length) {
+    let bestUnit = 0;
+    let bestSlot = 0;
     let bestD = Infinity;
-    for (let i = 0; i < remaining.length; i++) {
-      const d = (remaining[i].x - unit.x) ** 2 + (remaining[i].y - unit.y) ** 2;
-      if (d < bestD) {
-        bestD = d;
-        bestIndex = i;
+    for (let ui = 0; ui < remainingUnits.length; ui++) {
+      const u = remainingUnits[ui];
+      for (let si = 0; si < remainingSlots.length; si++) {
+        const s = remainingSlots[si];
+        const d = (s.x - u.x) ** 2 + (s.y - u.y) ** 2;
+        if (d < bestD) {
+          bestD = d;
+          bestUnit = ui;
+          bestSlot = si;
+        }
       }
     }
-    result.push({ unit, slot: remaining[bestIndex] });
-    remaining.splice(bestIndex, 1);
-    if (!remaining.length) break;
+    result.push({ unit: remainingUnits[bestUnit], slot: remainingSlots[bestSlot] });
+    remainingUnits.splice(bestUnit, 1);
+    remainingSlots.splice(bestSlot, 1);
   }
   return result;
 }

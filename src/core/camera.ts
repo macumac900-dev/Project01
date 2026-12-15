@@ -107,8 +107,8 @@ export class Camera {
 
   fling(wx: number, wy: number): void {
     const len = Math.hypot(wx, wy);
-    const max = 760;
-    if (len < 12) {
+    const max = 520;
+    if (len < 18) {
       this.flingX = 0;
       this.flingY = 0;
       return;
@@ -191,14 +191,14 @@ export class Camera {
     // Double-tap focus: quick ease, then a clean stop.
     if (this.focusTarget) {
       const target = this.focusTarget;
-      const k = Math.min(1, dt * 11);
+      const k = Math.min(1, dt * 9);
       this.x += (target.x - this.x) * k;
       this.y += (target.y - this.y) * k;
       this.targetZoom = target.zoom;
       this.anchor = null;
       this.vx = 0;
       this.vy = 0;
-      if (Math.abs(target.x - this.x) < 0.4 && Math.abs(target.y - this.y) < 0.4) {
+      if (Math.abs(target.x - this.x) < 0.6 && Math.abs(target.y - this.y) < 0.6) {
         this.x = target.x;
         this.y = target.y;
         this.focusTarget = null;
@@ -208,12 +208,12 @@ export class Camera {
 
     // Smooth zoom around the cursor / pinch centre.
     if (Math.abs(this.targetZoom - this.zoom) > 0.0005) {
-      this.zoom += (this.targetZoom - this.zoom) * Math.min(1, dt * 18);
+      this.zoom += (this.targetZoom - this.zoom) * Math.min(1, dt * 15);
       if (this.anchor) {
         this.x = this.anchor.wx - (this.anchor.sx - this.screenW / 2) / this.zoom;
         this.y = this.anchor.wy - (this.anchor.sy - this.screenH / 2) / this.zoom;
       }
-      if (Math.abs(this.targetZoom - this.zoom) < 0.002) {
+      if (Math.abs(this.targetZoom - this.zoom) < 0.0025) {
         this.zoom = this.targetZoom;
         this.anchor = null;
       }
@@ -232,8 +232,9 @@ export class Camera {
       if (Math.abs(this.vx) < 0.5 && ix === 0) this.vx = 0;
       if (Math.abs(this.vy) < 0.5 && iy === 0) this.vy = 0;
 
-      // Inertia continues briefly after a touch pan is released.
-      const decay = Math.exp(-dt * 4.4);
+      // Inertia continues briefly after a touch pan is released. A firmer
+      // decay keeps a flick controlled instead of skidding across the map.
+      const decay = Math.exp(-dt * 5.8);
       this.x += (this.vx + this.flingX) * dt;
       this.y += (this.vy + this.flingY) * dt;
       this.flingX *= decay;

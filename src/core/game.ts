@@ -92,12 +92,20 @@ export class Game {
       },
       onRestart: () => this.restart(),
       onMinimapJump: (wx, wy) => {
-        if (this.state === 'playing') this.camera.centerOn(wx, wy);
+        if (this.state === 'playing') {
+          this.camera.flyTo(wx, wy, Math.max(this.camera.zoom, 1.8));
+        }
       },
       onToggleUnit: (unit) => this.toggleUnitSelection(unit),
       onFormation: (style) => this.setFormation(style),
       onToggleBoxSelect: () => this.toggleBoxSelect(),
       onToggleHold: () => this.toggleHold(),
+      onSelectAll: () => this.selectAllArmy(),
+      onClearSelection: () => {
+        this.clearSelection();
+        this.audio.play('select');
+        haptic(5);
+      },
       onQuickMenuClose: () => this.closeQuickMenu(),
       getUnitIcon: (kind) => this.renderer.unitPortrait('blue', kind),
     });
@@ -271,7 +279,8 @@ export class Game {
   /* Selection                                                          */
   /* ------------------------------------------------------------------ */
 
-  pickUnit(pos: Vec, team?: Team, pad = 0): Unit | null {
+  pickUnit(pos: Vec, team?: Team, padScreen = 0): Unit | null {
+    const pad = padScreen / this.camera.zoom;
     let best: Unit | null = null;
     let bestD = Infinity;
     for (const u of this.units) {
@@ -280,7 +289,9 @@ export class Game {
       const dx = pos.x - u.x;
       const dy = pos.y - (u.y - 8);
       const d = Math.hypot(dx, dy);
-      const hit = 7 + u.radius + pad;
+      // Pad is measured in screen pixels so finger precision is consistent
+      // whether the camera is zoomed in or out.
+      const hit = 6.5 + u.radius + pad;
       if (d <= hit && d < bestD) {
         bestD = d;
         best = u;
@@ -335,11 +346,7 @@ export class Game {
 
   selectBox(ax: number, ay: number, bx: number, by: number, additive: boolean): number {
     if (this.state !== 'playing') return 0;
-    const p1 = this.camera.screenToWorld(Math.min(ax, bx), Math.min(ay, by));
-    const p2 = this.camera.screenToWorld(Math.max(ax, bx), Math.max(ay, by));
-    const found = this.units.filter(
-      (u) => u.alive && u.team === 'blue' && u.x >= p1.x - 4 && u.x <= p2.x + 4 && u.y >= p1.y - 4 && u.y <= p2.y + 4,
-    );
+    const found = this.boxUnits(ax, ay, bx, by);
     if (found.length) {
       this.selectUnits(found, additive);
       this.audio.play('select');
@@ -349,6 +356,28 @@ export class Game {
     return found.length;
   }
 
+  /** Live count used by the drag-box chip while a finger is still down. */
+  countBoxUnits(ax: number, ay: number, bx: number, by: number): number {
+    return this.boxUnits(ax, ay, bx, by).length;
+  }
+
+  private boxUnits(ax: number, ay: number, bx: number, by: number): Unit[] {
+    const p1 = this.camera.screenToWorld(Math.min(ax, bx), Math.min(ay, by));
+    const p2 = this.camera.screenToWorld(Math.max(ax, bx), Math.max(ay, by));
+    const pad = 2 / this.camera.zoom;
+    return this.units.filter((u) => {
+      if (!u.alive || u.team !== 'blue') return false;
+      const bodyH = u.kind === 'knight' ? 26 : 22;
+      // Select on the rendered body, not the centre point, so a rectangle
+      // that visibly covers a soldier always claims that soldier.
+      const left = u.x - u.radius - pad;
+      const right = u.x + u.radius + pad;
+      const top = u.y - bodyH;
+      const bottom = u.y + 4 + pad;
+      return right >= p1.x && left <= p2.x && bottom >= p1.y && top <= p2.y;
+    });
+  }
+
   /**
    * Touch-friendly single tap. Selection is immediate, empty ground issues a
    * formation move, and enemies are focused by the current selection.
@@ -356,7 +385,7 @@ export class Game {
   tapAt(sx: number, sy: number): 'select' | 'move' | 'attack' | 'none' {
     if (this.state !== 'playing') return 'none';
     const pos = this.camera.screenToWorld(sx, sy);
-    const enemy = this.pickUnit(pos, 'red', 6);
+    const enemy = this.pickUnit(pos, 'red', 8);
     if (enemy) {
       if (!this.selectionList().length) {
         this.ui.toast('SELECT YOUR TROOPS FIRST', 1200);
@@ -368,7 +397,7 @@ export class Game {
       return 'attack';
     }
 
-    const friendly = this.pickUnit(pos, 'blue', 6);
+    const friendly = this.pickUnit(pos, 'blue', 10);
     if (friendly) {
       if (!(this.selection.size === 1 && this.selection.has(friendly))) {
         this.selectUnits([friendly], false);
@@ -452,24 +481,36 @@ export class Game {
     const center = centroid(selected);
     const plan = planFormation(selected.length, pos, center, this.world, this.formationStyle);
     const pairs = assignSlots(selected, plan.slots);
+    const paths: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
     for (const { unit, slot } of pairs) {
       unit.dest = { x: slot.x, y: slot.y };
       unit.order = 'move';
       unit.target = null;
+      unit.orderLock = 0.85;
+      unit.ackT = 0.5;
+      unit.settled = false;
+      unit.faceToward(slot.x);
+      paths.push({ x1: unit.x, y1: unit.y - 8, x2: slot.x, y2: slot.y - 8 });
     }
-    this.markers.push({ kind: 'move', x: pos.x, y: pos.y, age: 0, duration: 0.7, slots: plan.slots });
+    this.markers.push({ kind: 'move', x: pos.x, y: pos.y, age: 0, duration: 0.7, slots: plan.slots, paths });
     this.audio.play('command');
   }
 
   orderAttack(enemy: Unit): void {
     const selected = this.selectionList();
     if (!selected.length || !enemy.alive) return;
+    const paths: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
     for (const u of selected) {
       u.target = enemy;
       u.dest = null;
       u.order = 'attack';
+      u.orderLock = 0;
+      u.ackT = 0.6;
+      u.settled = false;
+      u.faceToward(enemy.x);
+      paths.push({ x1: u.x, y1: u.y - 8, x2: enemy.x, y2: enemy.y - 8 });
     }
-    this.markers.push({ kind: 'attack', x: enemy.x, y: enemy.y, age: 0, duration: 0.8, target: enemy });
+    this.markers.push({ kind: 'attack', x: enemy.x, y: enemy.y, age: 0, duration: 0.8, target: enemy, paths });
     this.audio.play('command');
   }
 
@@ -479,11 +520,14 @@ export class Game {
     const selected = this.selectionList();
     const label = style === 'shield' ? 'SHIELD WALL' : style.toUpperCase();
     if (!selected.length) {
-      this.ui.toast(`${label} FORMATION SET`, 1200);
+      this.ui.toast(`${label} FORMATION SELECTED`, 1200);
       return;
     }
 
-    const center = centroid(selected);
+    // Reform around where the company is heading, not where it happens to be
+    // mid-stride, so repeated taps do not drag the formation backwards.
+    const anchors = selected.map((u) => u.dest ?? u);
+    const center = centroid(anchors);
     const dir = this.formationDirection(selected, center);
     const plan = planFormation(
       selected.length,
@@ -493,12 +537,18 @@ export class Game {
       style,
     );
     const pairs = assignSlots(selected, plan.slots);
+    const paths: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
     for (const { unit, slot } of pairs) {
       unit.dest = { x: slot.x, y: slot.y };
       unit.order = 'move';
       unit.target = null;
+      unit.orderLock = 1.05;
+      unit.ackT = 0.55;
+      unit.settled = false;
+      unit.faceToward(slot.x);
+      paths.push({ x1: unit.x, y1: unit.y - 8, x2: slot.x, y2: slot.y - 8 });
     }
-    this.markers.push({ kind: 'move', x: center.x, y: center.y, age: 0, duration: 0.7, slots: plan.slots });
+    this.markers.push({ kind: 'move', x: center.x, y: center.y, age: 0, duration: 0.7, slots: plan.slots, paths });
     const screen = this.camera.worldToScreen(center.x, center.y);
     this.ui.pulseAt(screen.x, screen.y, 'order');
     const count = selected.length;
@@ -539,7 +589,22 @@ export class Game {
       return;
     }
     const center = centroid(selected);
-    const targetZoom = Math.min(3.2, Math.max(this.camera.zoom, selected.length <= 4 ? 2.5 : 2.0));
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const u of selected) {
+      minX = Math.min(minX, u.x);
+      minY = Math.min(minY, u.y);
+      maxX = Math.max(maxX, u.x);
+      maxY = Math.max(maxY, u.y);
+    }
+    const screenW = this.camera.viewWidth * this.camera.zoom;
+    const screenH = this.camera.viewHeight * this.camera.zoom;
+    const worldW = Math.max(140, maxX - minX + 150);
+    const worldH = Math.max(120, maxY - minY + 130);
+    const fit = Math.min(screenW / worldW, screenH / worldH);
+    const targetZoom = Math.max(1.9, Math.min(3.2, fit));
     this.camera.flyTo(center.x, center.y, targetZoom);
     this.ui.toast(`FOCUS  •  ${selected.length} ${selected.length === 1 ? 'SOLDIER' : 'SOLDIERS'}`, 900);
     haptic(11);
@@ -648,11 +713,14 @@ export class Game {
     for (const u of selected) {
       if (allHolding) {
         u.order = u.dest ? 'move' : 'idle';
+        u.orderLock = 0.6;
       } else {
         u.order = 'hold';
         u.dest = null;
         u.target = null;
+        u.orderLock = 0;
       }
+      u.ackT = 0.5;
     }
     this.ui.toast(allHolding ? 'HOLD RELEASED' : 'HOLDING POSITION', 1400);
     this.audio.play('command');
@@ -841,17 +909,34 @@ export class Game {
           if (!b.alive) continue;
           const dx = b.x - a.x;
           const dy = b.y - a.y;
-          const min = a.radius + b.radius + 5;
+          // Friendly troops keep a tighter spacing so a formation can fold
+          // through its own ranks without deadlocking. Enemies keep a wider
+          // buffer so opposing lines do not visually merge.
+          const min = a.radius + b.radius + (a.team === b.team ? 2.2 : 5);
           const d2 = dx * dx + dy * dy;
           if (d2 >= min * min || d2 < 0.0001) continue;
           const d = Math.sqrt(d2);
-          const push = (min - d) * 0.5;
+          const push = min - d;
           const nx = dx / d;
           const ny = dy / d;
-          a.x -= nx * push;
-          a.y -= ny * push;
-          b.x += nx * push;
-          b.y += ny * push;
+          // Stationary troops only yield gently; moving troops shoulder
+          // through the line. This stops an idle formation from shuffling.
+          const activeA = a.moving || a.target !== null || a.order === 'move';
+          const activeB = b.moving || b.target !== null || b.order === 'move';
+          // Troops closing on their own formation slot get priority, so they
+          // slide into place instead of being bounced around the block.
+          const nearA = a.dest !== null && Math.hypot(a.dest.x - a.x, a.dest.y - a.y) < 20;
+          const nearB = b.dest !== null && Math.hypot(b.dest.x - b.x, b.dest.y - b.y) < 20;
+          // Weight = how much of the separation each soldier absorbs. A unit
+          // marching to its slot holds its line (low weight) and shoulders
+          // past troops that have already arrived; idle troops yield.
+          const wA = nearA ? 0.08 : activeA ? 0.38 : 0.7;
+          const wB = nearB ? 0.08 : activeB ? 0.38 : 0.7;
+          const total = wA + wB;
+          a.x -= nx * push * (wA / total);
+          a.y -= ny * push * (wA / total);
+          b.x += nx * push * (wB / total);
+          b.y += ny * push * (wB / total);
         }
       }
     }

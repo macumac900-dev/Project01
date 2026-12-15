@@ -46,6 +46,12 @@ export class Unit {
   alertT = 0;
   idlePhase = Math.random() * Math.PI * 2;
   idleFacingTimer = 2 + Math.random() * 5;
+  /** Brief window after an order where nearby enemies cannot hijack it. */
+  orderLock = 0;
+  /** Order acknowledgement flash, read by the renderer. */
+  ackT = 0;
+  /** Set when a formation slot has been reached, for arrival damping. */
+  settled = false;
 
   constructor(team: Team, kind: UnitKind, x: number, y: number) {
     this.team = team;
@@ -111,11 +117,13 @@ export class Unit {
     this.scanTimer -= dt;
     this.hitTimer = Math.max(0, this.hitTimer - dt);
     this.alertT = Math.max(0, this.alertT - dt);
+    this.orderLock = Math.max(0, this.orderLock - dt);
+    this.ackT = Math.max(0, this.ackT - dt);
     this.idleFacingTimer -= dt;
 
-    if (this.idleFacingTimer <= 0 && !this.moving && !this.target && this.attackT <= 0) {
-      this.idleFacingTimer = 3 + Math.random() * 6;
-      if (Math.random() < 0.4) this.facing = this.facing === 1 ? -1 : 1;
+    if (this.idleFacingTimer <= 0 && !this.moving && !this.target && this.attackT <= 0 && this.order !== 'hold') {
+      this.idleFacingTimer = 4 + Math.random() * 7;
+      if (Math.random() < 0.3) this.facing = this.facing === 1 ? -1 : 1;
     }
 
     // Resolve the current swing; damage lands mid-animation.
@@ -150,21 +158,26 @@ export class Unit {
     // so long marches are not derailed by every stray scout.
     if (!this.target && this.scanTimer <= 0) {
       this.scanTimer = 0.16 + Math.random() * 0.14;
-      let range = this.stats.aggro;
-      if (this.order === 'hold') range += 24;
-      else if (this.dest) range = 62;
-      this.target = this.findNearestEnemy(world.units, range);
+      if (this.orderLock <= 0) {
+        let range = this.stats.aggro;
+        if (this.order === 'hold') range += 30;
+        // Marching troops keep their destination unless an enemy is nearly
+        // in weapon reach or has already struck them. This makes move orders
+        // authoritative instead of letting stray scouts pull the column apart.
+        else if (this.dest) range = this.hitTimer > 0 ? this.stats.aggro : 26;
+        this.target = this.findNearestEnemy(world.units, range);
+      }
     }
 
     const target = this.target;
     let goal: Vec | null = null;
-    let stopDist = 2;
+    let stopDist = 7;
     if (target) {
       goal = { x: target.x, y: target.y };
       stopDist = this.reachTo(target) - 1;
     } else if (this.dest) {
       goal = this.dest;
-      stopDist = 2;
+      stopDist = 7;
     }
 
     if (target) {
@@ -186,11 +199,14 @@ export class Unit {
       const dy = goal.y - this.y;
       const d = Math.hypot(dx, dy);
       if (d > stopDist) {
+        this.settled = false;
         let speed = this.stats.speed;
-        if (!target && d < 28) speed *= Math.max(0.22, d / 28);
+        if (!target && d < 30) speed *= Math.max(0.26, d / 30);
+        // A unit far from its slot jogs slightly to close a ragged formation.
+        else if (!target && this.dest && d > 90) speed *= 1.08;
         const nx = dx / d;
         const ny = dy / d;
-        const k = Math.min(1, dt * 11);
+        const k = Math.min(1, dt * 13);
         this.vx += (nx * speed - this.vx) * k;
         this.vy += (ny * speed - this.vy) * k;
         this.moving = Math.hypot(this.vx, this.vy) > 4;
@@ -200,8 +216,17 @@ export class Unit {
         }
       } else {
         this.moving = false;
-        this.vx *= Math.exp(-dt * 16);
-        this.vy *= Math.exp(-dt * 16);
+        this.vx *= Math.exp(-dt * 18);
+        this.vy *= Math.exp(-dt * 18);
+        if (!target && this.dest) {
+          // Close the last few pixels so crowd separation cannot keep a
+          // soldier orbiting the slot it was ordered into.
+          this.x = goal.x;
+          this.y = goal.y;
+          this.dest = null;
+          this.order = 'idle';
+          this.settled = true;
+        }
       }
     } else {
       this.moving = false;
@@ -231,7 +256,9 @@ export class Unit {
 
     // Arrived at the move order.
     if (!target && this.dest) {
-      if (Math.hypot(this.dest.x - this.x, this.dest.y - this.y) < 4) {
+      if (Math.hypot(this.dest.x - this.x, this.dest.y - this.y) < 7) {
+        this.x = this.dest.x;
+        this.y = this.dest.y;
         this.dest = null;
         this.order = 'idle';
       }

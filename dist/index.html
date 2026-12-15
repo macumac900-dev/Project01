@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="theme-color" content="#0b0d12" />
+    <title>Ironfield — A Pixel RTS</title>
+    <script type="module" crossorigin src="/assets/index-CZkSRif2.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-DY_pNxhg.css">
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game" aria-label="Ironfield battlefield"></canvas>
+
+      <div id="hud">
+        <section class="panel brand-panel">
+          <div class="brand">
+            <span class="brand-mark"></span>
+            <div>
+              <h1>IRONFIELD</h1>
+              <p>SKIRMISH AT GREENFORD</p>
+            </div>
+          </div>
+          <div class="strength">
+            <div class="force force-blue">
+              <span class="crest"></span>
+              <b id="blueCount">16</b>
+              <small>YOUR FORCE</small>
+            </div>
+            <span class="force-vs">VS</span>
+            <div class="force force-red">
+              <span class="crest"></span>
+              <b id="redCount">25</b>
+              <small>ENEMY FORCE</small>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel objective-panel">
+          <div class="objective-head">
+            <span class="objective-icon"></span>
+            <span>DESTROY ALL ENEMY FORCES</span>
+          </div>
+          <div class="objective-bar"><i id="objFill"></i></div>
+          <div class="objective-sub"><span id="objText">25 enemies remain</span><span id="objPct">0%</span></div>
+        </section>
+
+        <section class="panel timer-panel">
+          <div class="timer-label">BATTLE TIME</div>
+          <div class="timer" id="timer">00:00</div>
+          <button id="muteBtn" class="sound-btn" type="button" aria-label="Toggle sound">SOUND: ON</button>
+        </section>
+
+        <section class="panel minimap-panel">
+          <canvas id="minimap" width="184" height="112"></canvas>
+          <div class="minimap-label"><span>GREENFORD MEADOW</span><span id="miniZoom">2.2x</span></div>
+        </section>
+
+        <section class="panel selection-panel" id="selectionPanel">
+          <span class="sel-gem"></span>
+          <span id="selText">NO UNITS SELECTED</span>
+        </section>
+
+        <section class="panel controls-panel">
+          <div class="controls-title">FIELD ORDERS</div>
+          <div class="control-row"><kbd>LMB</kbd><span>Select / drag box</span></div>
+          <div class="control-row"><kbd>RMB</kbd><span>Move / attack</span></div>
+          <div class="control-row"><kbd>WASD</kbd><span>Pan camera</span></div>
+          <div class="control-row"><kbd>WHEEL</kbd><span>Zoom</span></div>
+          <div class="control-row"><kbd>F</kbd><span>Select army</span></div>
+          <div class="control-row"><kbd>H</kbd><span>Hold position</span></div>
+          <div class="control-row"><kbd>SPACE</kbd><span>Center army</span></div>
+          <div class="control-row"><kbd>CTRL+1-5</kbd><span>Control groups</span></div>
+        </section>
+
+        <div id="toast" class="toast">DRAG TO SELECT &nbsp;•&nbsp; RIGHT-CLICK TO COMMAND</div>
+
+        <div class="tooltip" id="tooltip" hidden>
+          <div class="tt-name" id="ttName"></div>
+          <div class="tt-meta" id="ttMeta"></div>
+          <div class="tt-bar"><i id="ttFill"></i></div>
+        </div>
+
+        <div id="overlay" class="overlay" hidden>
+          <div class="overlay-card">
+            <div class="overlay-kicker" id="overlayKicker">BATTLE COMPLETE</div>
+            <h2 id="overlayTitle">VICTORY</h2>
+            <p id="overlaySub">The red banners have fallen. Greenford is yours.</p>
+            <div class="overlay-stats">
+              <div><span id="statTime">00:00</span><small>TIME</small></div>
+              <div><span id="statSurvivors">0</span><small>SURVIVORS</small></div>
+              <div><span id="statKills">0</span><small>ENEMIES SLAIN</small></div>
+            </div>
+            <button id="restartBtn" type="button">FIGHT AGAIN <kbd>R</kbd></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>

@@ -545,10 +545,10 @@ export class Game {
     haptic(11);
   }
 
-  openQuickMenu(sx: number, sy: number): boolean {
+  openQuickMenu(sx: number, sy: number, pressed?: Unit): boolean {
     if (this.state !== 'playing') return false;
     const pos = this.camera.screenToWorld(sx, sy);
-    const unit = this.pickUnit(pos, undefined, 8);
+    const unit = pressed?.alive ? pressed : this.pickUnit(pos, undefined, 8);
     if (!unit) return false;
 
     this.hovered = unit;

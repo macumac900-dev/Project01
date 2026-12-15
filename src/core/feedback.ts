@@ -14,8 +14,3 @@ export function isCoarsePointer(): boolean {
   // Tablets and hybrid devices report a fine pointer but no hover.
   return window.matchMedia('(hover: none)').matches && navigator.maxTouchPoints > 0;
 }
-
-export function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined') return false;
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-}

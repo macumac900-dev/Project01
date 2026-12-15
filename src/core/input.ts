@@ -39,6 +39,7 @@ export class Input {
   private touchMoved = false;
   private longPressTimer: number | null = null;
   private longPressId: number | null = null;
+  private longPressUnit: Unit | null = null;
   private suppressTap = false;
 
   private pinchStartDist = 1;
@@ -294,9 +295,13 @@ export class Input {
     this.panSampleTime = performance.now();
 
     const world = this.game.camera.screenToWorld(p.x, p.y);
-    if (this.game.pickUnit(world, undefined, 10)) {
+    const pressed = this.game.pickUnit(world, undefined, 10);
+    if (pressed) {
       this.cancelLongPress();
       this.longPressId = ev.pointerId;
+      // Remember the actual unit: it may march out from under the finger
+      // before the long-press timer elapses.
+      this.longPressUnit = pressed;
       this.longPressTimer = window.setTimeout(() => this.fireLongPress(ev.pointerId), LONG_PRESS_MS);
     }
   }
@@ -497,7 +502,8 @@ export class Input {
     if (!point) return;
     this.touchMode = 'menu';
     this.suppressTap = true;
-    const opened = this.game.openQuickMenu(point.x, point.y);
+    const opened = this.game.openQuickMenu(point.x, point.y, this.longPressUnit ?? undefined);
+    this.longPressUnit = null;
     if (opened) {
       haptic(16);
     } else {
@@ -529,5 +535,6 @@ export class Input {
       this.longPressTimer = null;
     }
     this.longPressId = null;
+    this.longPressUnit = null;
   }
 }

@@ -57,6 +57,20 @@ Select with the mouse, march in formation, and wipe out every enemy to take the 
 The bottom command bar, unit rail, and minimap are sized and placed for thumbs,
 and the layout rearranges for landscape and portrait screens.
 
+### Screenshots
+
+Final captures are stored in [`screenshots/`](screenshots):
+
+| File | Scene |
+| --- | --- |
+| `final-mobile-landscape.jpg` | Shield wall and selected unit cards on a phone |
+| `final-mobile-quick-actions.jpg` | Long-press quick actions |
+| `final-mobile-portrait.jpg` | Portrait command bar, minimap, and army |
+| `final-mobile-portrait-actions.jpg` | Portrait quick actions |
+| `final-desktop.jpg` | Desktop battlefield |
+| `final-desktop-battle.jpg` | Mid-battle melee with 40+ units |
+| `final-victory.jpg` | Victory summary and restart |
+
 ### Run
 
 ```bash

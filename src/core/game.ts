@@ -125,8 +125,12 @@ export class Game {
     this.camera.resize(w, h);
     if (!this.hasSized) {
       this.hasSized = true;
+      // Keep the whole company inside the strip of field left above the
+      // mobile command bar. Short landscape phones need to zoom out a little
+      // further than tall portrait screens.
+      const fieldH = Math.max(120, h - (isCoarsePointer() ? this.ui.barHeight() : 0));
       this.defaultZoom = isCoarsePointer()
-        ? Math.max(1.35, Math.min(2.2, Math.min(w / 420, h / 360)))
+        ? Math.max(1.1, Math.min(2.2, Math.min(w / 320, fieldH / 200)))
         : Math.max(1.4, Math.min(2.8, Math.min(w / 560, h / 320)));
       this.camera.setZoom(this.defaultZoom);
     }
@@ -176,7 +180,12 @@ export class Game {
       // geometric centre of the field.
       const army = this.units.filter((u) => u.alive && u.team === 'blue');
       const c = centroid(army);
-      this.camera.centerOn(c.x + 52, c.y - 18);
+      // Centre the company in the visible field above the command bar rather
+      // than the middle of the full canvas, so no soldier spawns behind the
+      // HUD on short screens.
+      const barH = this.ui.barHeight();
+      const offset = barH > 0 ? barH / (2 * this.camera.zoom) - 5 / this.camera.zoom : 0;
+      this.camera.centerOn(c.x + 52, c.y + offset);
     } else {
       this.camera.centerOn(this.world.start.x, this.world.start.y);
     }

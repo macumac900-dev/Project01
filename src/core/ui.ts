@@ -191,6 +191,12 @@ export class UI {
     return [...document.querySelectorAll<HTMLButtonElement>('[data-formation]')];
   }
 
+  /** Height of the touch command bar, or 0 when it is not displayed. */
+  barHeight(): number {
+    const rect = this.mobileBar.getBoundingClientRect();
+    return rect.height;
+  }
+
   isQuickMenuOpen(): boolean {
     return !this.quickMenu.hidden;
   }

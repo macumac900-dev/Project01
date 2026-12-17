@@ -1167,6 +1167,19 @@ body.touch .toast {
   .mb-rail-summary { margin-left: 2px; }
 }
 
+/* Landscape phones: tuck the objective under the brand so the centred army
+   never spawns behind a top panel. */
+@media (min-width: 561px) and (pointer: coarse) {
+  body.touch .objective-panel {
+    top: 86px;
+    left: 8px;
+    right: auto;
+    width: 168px;
+    min-width: 0;
+    transform: none;
+  }
+}
+
 /* Short landscape phones: shrink the bar, keep the field visible. */
 @media (max-height: 390px) and (pointer: coarse) {
   body.touch { --bar-h: 124px; }

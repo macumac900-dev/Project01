@@ -5,8 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="theme-color" content="#0b0d12" />
     <title>Ironfield — A Pixel RTS</title>
-    <script type="module" crossorigin src="./assets/index-B8cgbBnW.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-CkYsRKwv.css">
+    <script type="module" crossorigin src="./assets/index-BFuahTwB.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-tMHtmGvN.css">
   </head>
   <body>
     <div id="app">
@@ -24,14 +24,18 @@
           <div class="strength">
             <div class="force force-blue">
               <span class="crest"></span>
-              <b id="blueCount">16</b>
-              <small>YOUR FORCE</small>
+              <div>
+                <b id="blueCount">16</b>
+                <small>BLUE COMPANY</small>
+              </div>
             </div>
             <span class="force-vs">VS</span>
             <div class="force force-red">
+              <div>
+                <b id="redCount">25</b>
+                <small>RED BANNER</small>
+              </div>
               <span class="crest"></span>
-              <b id="redCount">25</b>
-              <small>ENEMY FORCE</small>
             </div>
           </div>
         </section>
@@ -39,7 +43,10 @@
         <section class="panel objective-panel">
           <div class="objective-head">
             <span class="objective-icon"></span>
-            <span>DESTROY ALL ENEMY FORCES</span>
+            <div class="objective-copy">
+              <span class="objective-kicker">OBJECTIVE</span>
+              <span class="objective-title">BREAK THE RED BANNER</span>
+            </div>
           </div>
           <div class="objective-bar"><i id="objFill"></i></div>
           <div class="objective-sub"><span id="objText">25 enemies remain</span><span id="objPct">0%</span></div>
@@ -74,38 +81,49 @@
           <div id="qmActions" class="qm-actions"></div>
         </div>
 
+        <div id="boxCount" class="box-count" aria-hidden="true" hidden>
+          <b>0</b>
+          <span>SELECTED</span>
+        </div>
+
         <section id="mobileBar" class="mobile-bar" aria-label="Army and orders">
-          <div class="mb-top">
+          <div class="mb-orders">
             <div class="mb-formation" role="group" aria-label="Formation">
-              <button class="formation-btn" type="button" data-formation="line" aria-pressed="true" aria-label="Line formation">
+              <button class="formation-btn" type="button" data-formation="line" aria-pressed="true" aria-label="Line formation" title="Line — wide ranks for a steady advance">
                 <span class="fb-icon icon-line"></span>
                 <span class="fb-label">LINE</span>
               </button>
-              <button class="formation-btn" type="button" data-formation="shield" aria-pressed="false" aria-label="Shield wall formation">
+              <button class="formation-btn" type="button" data-formation="shield" aria-pressed="false" aria-label="Shield wall formation" title="Shield wall — tight ranks, staggered front">
                 <span class="fb-icon icon-shield"></span>
                 <span class="fb-label">SHIELD</span>
               </button>
-              <button class="formation-btn" type="button" data-formation="loose" aria-pressed="false" aria-label="Loose formation">
+              <button class="formation-btn" type="button" data-formation="loose" aria-pressed="false" aria-label="Loose formation" title="Loose — spread out to absorb charges">
                 <span class="fb-icon icon-loose"></span>
                 <span class="fb-label">LOOSE</span>
               </button>
             </div>
             <div class="mb-tools" role="group" aria-label="Selection tools">
-              <button id="boxSelectBtn" class="tool-btn" type="button" aria-pressed="false" aria-label="Toggle drag box selection">
+              <button id="boxSelectBtn" class="tool-btn" type="button" aria-pressed="false" aria-label="Toggle drag box selection" title="Box select — drag a rectangle around troops">
                 <span class="tool-icon icon-box"></span>
                 <span class="fb-label">BOX</span>
               </button>
-              <button id="holdBtn" class="tool-btn" type="button" aria-pressed="false" aria-label="Hold position">
+              <button id="holdBtn" class="tool-btn" type="button" aria-pressed="false" aria-label="Hold position" title="Hold — stand and fight where you are">
                 <span class="tool-icon icon-hold"></span>
                 <span class="fb-label">HOLD</span>
               </button>
             </div>
-            <div class="mb-status">
-              <span id="railCount">0/16</span>
-              <span id="railHint">TAP A SOLDIER TO SELECT</span>
+          </div>
+          <div class="mb-rail-head">
+            <span class="mb-rail-title">YOUR COMPANY</span>
+            <span id="railCount" class="mb-rail-count">0 / 16</span>
+            <span id="railSummary" class="mb-rail-summary">NO SELECTION</span>
+            <div class="mb-rail-actions">
+              <button id="selectAllBtn" class="rail-action" type="button" aria-label="Select the whole company">ALL</button>
+              <button id="clearSelBtn" class="rail-action" type="button" aria-label="Clear the selection">CLEAR</button>
             </div>
           </div>
           <div id="unitRail" class="unit-rail" role="group" aria-label="Your soldiers"></div>
+          <span id="railHint" class="sr-only">TAP A SOLDIER · DRAG A BOX</span>
         </section>
 
         <section class="panel controls-panel">
